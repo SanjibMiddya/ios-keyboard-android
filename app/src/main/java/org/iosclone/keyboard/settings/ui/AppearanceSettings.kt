@@ -278,12 +278,11 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
             )
             if (config.glassBlur) {
                 var overlayBlur by remember { mutableStateOf(prefs.overlayBlurInsets) }
-                var excludedPkgsText by remember {
-                    mutableStateOf(prefs.overlayBlurExcludedPackages.joinToString(", "))
-                }
+                var excludedPkgs by remember { mutableStateOf(prefs.overlayBlurExcludedPackages) }
+                var showExcludedDialog by remember { mutableStateOf(false) }
                 IOSSettingsToggleRow(
                     title = "Blur Over App Content",
-                    subtitle = "Search bars stay blurred; chat/terminal boxes keep adjustResize",
+                    subtitle = "Search bars stay blurred; chat and terminal boxes keep default insets",
                     checked = overlayBlur,
                     onCheckedChange = {
                         overlayBlur = it
@@ -293,35 +292,79 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
                 if (overlayBlur) {
                     IOSSettingsActionRow(
                         title = "Blur-Excluded Apps",
-                        subtitle = excludedPkgsText.ifBlank { "None (all inputs use overlay blur)" },
-                        onClick = {
-                            val input = android.widget.EditText(context).apply {
-                                setText(excludedPkgsText)
-                                hint = "com.whatsapp, com.termux"
-                                isSingleLine = false
-                            }
-                            val pad = (20 * context.resources.displayMetrics.density).toInt()
-                            val container = FrameLayout(context).apply {
-                                setPadding(pad, pad / 2, pad, 0)
-                                addView(input)
-                            }
-                            android.app.AlertDialog.Builder(context)
-                                .setTitle("Blur-Excluded Package Names")
-                                .setMessage("Comma-separated packages that keep default insets (except search bars).")
-                                .setView(container)
-                                .setPositiveButton("Save") { _, _ ->
-                                    val cleaned = input.text.toString()
-                                        .split(',')
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                        .toSet()
-                                    prefs.overlayBlurExcludedPackages = cleaned
-                                    excludedPkgsText = cleaned.joinToString(", ")
-                                }
-                                .setNegativeButton("Cancel", null)
-                                .show()
-                        }
+                        subtitle = "Keep default insets in selected apps (except search bars)",
+                        trailingText = if (excludedPkgs.isEmpty()) null else "${excludedPkgs.size}",
+                        onClick = { showExcludedDialog = true }
                     )
+                }
+                if (showExcludedDialog) {
+                    val darkDialog = isSystemInDarkTheme()
+                    val cardBg = if (darkDialog) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
+                    val titleColor = if (darkDialog) Color(0xFFFFFFFF) else Color(0xFF000000)
+                    var draft by remember { mutableStateOf(excludedPkgs.joinToString(", ")) }
+                    androidx.compose.ui.window.Dialog(onDismissRequest = { showExcludedDialog = false }) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(cardBg)
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Blur-Excluded Apps", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = titleColor)
+                            Text("Keep default insets in selected apps (except search bars)", fontSize = 13.sp, color = IOSLightTextSecondary)
+                            AndroidView(
+                                modifier = Modifier.fillMaxWidth(),
+                                factory = { ctx ->
+                                    android.widget.EditText(ctx).apply {
+                                        setText(draft)
+                                        hint = "com.whatsapp, com.termux"
+                                        isSingleLine = false
+                                        setTextColor(if (darkDialog) android.graphics.Color.WHITE else android.graphics.Color.BLACK)
+                                        addTextChangedListener(object : android.text.TextWatcher {
+                                            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                                            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                                            override fun afterTextChanged(s: android.text.Editable?) {
+                                                draft = s?.toString() ?: ""
+                                            }
+                                        })
+                                    }
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Text(
+                                    "Cancel",
+                                    fontSize = 15.sp,
+                                    color = IOSLightTextSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showExcludedDialog = false }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                                Text(
+                                    "Save",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF007AFF),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val cleaned = draft.split(',')
+                                                .map { it.trim() }
+                                                .filter { it.isNotEmpty() }
+                                                .toSet()
+                                            prefs.overlayBlurExcludedPackages = cleaned
+                                            excludedPkgs = cleaned
+                                            showExcludedDialog = false
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
                 BlurStatusLine()
             }

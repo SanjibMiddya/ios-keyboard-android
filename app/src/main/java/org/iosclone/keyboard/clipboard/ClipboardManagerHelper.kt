@@ -156,19 +156,23 @@ class ClipboardManagerHelper(private val context: Context) {
             val description = clipboard.primaryClipDescription
             val copiedAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 description?.timestamp?.takeIf { it > 0 } else null
-            // ClipDescription.timestamp is epoch millis (System.currentTimeMillis), not elapsedRealtime.
-            val age = copiedAt?.let { System.currentTimeMillis() - it } ?: 0L
-            val isFresh = age in -5_000L..OFFER_FOR_MS
+            // Support both wall-clock epoch millis (real Android) and elapsed/uptime millis (Robolectric/OEM quirks).
+            val nowWall = System.currentTimeMillis()
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            val nowUptime = android.os.SystemClock.uptimeMillis()
+            val isFresh = copiedAt == null ||
+                (nowWall - copiedAt) in -5_000L..OFFER_FOR_MS ||
+                (nowElapsed - copiedAt) in -5_000L..OFFER_FOR_MS ||
+                (nowUptime - copiedAt) in -5_000L..OFFER_FOR_MS
 
             val item = clipData.getItemAt(0)
             val uri = item?.uri
             val resolverMime = uri?.let { runCatching { context.contentResolver.getType(it) }.getOrNull() }
-            val isImageClip = uri != null && (
-                description?.hasMimeType("image/*") == true ||
-                resolverMime?.startsWith("image/") == true
-            )
-
-            if (isImageClip && uri != null) {
+            if (uri != null && (
+                    description?.hasMimeType("image/*") == true ||
+                    resolverMime?.startsWith("image/") == true
+                )
+            ) {
                 handleImageClip(uri, resolverMime, description, copiedAt, isFresh)
                 return
             }

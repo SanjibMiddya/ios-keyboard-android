@@ -747,3 +747,7 @@ Numbers & Symbols on Letters
 One tap: hold q–p for 1–0 and the other letters for symbols like @ # & ( ) ! ?, with popups after 200 ms
 Numbers and symbols are now on the letter keys
 Popup Delay
+Blur Over App Content
+Search bars stay blurred; chat and terminal boxes keep default insets
+Blur-Excluded Apps
+Keep default insets in selected apps (except search bars)
