@@ -78,6 +78,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     // Views
     private var rootFrame: FrameLayout? = null
     private var rootLayout: LinearLayout? = null
+    private var ramblerGlowOverlay: org.iosclone.keyboard.view.RamblerGlowOverlayView? = null
     private var panelDrawable: LiquidGlassPanelDrawable? = null
     private var keyPopupOverlayView: org.iosclone.keyboard.view.KeyPopupOverlayView? = null
     private var suggestionStripView: SuggestionStripView? = null
@@ -229,8 +230,32 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             try { currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: "" } catch (_: Exception) { "" }
         }
         voiceDictationEngine.onTextRecognized = { text ->
-            liveDictation.final(text)
-            updateNextWordPredictions()
+            val useAiCleanup = preferences.aiVoiceCleanupEnabled &&
+                preferences.aiProvider == "gemini" &&
+                preferences.geminiApiKey.isNotBlank() &&
+                text.trim().split(Regex("\\s+")).size >= 3
+            if (useAiCleanup) {
+                liveDictation.clearLive()
+                suggestionStripView?.setDictationStatus("Polishing…")
+                translateScope.launch {
+                    val cleaned = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.clean(
+                        apiKey = preferences.geminiApiKey,
+                        model = preferences.geminiModel,
+                        rawText = text
+                    )
+                    liveDictation.final(cleaned)
+                    updateNextWordPredictions()
+                    if (voiceDictationEngine.isDictationActive) {
+                        suggestionStripView?.setDictationStatus("Listening…")
+                    }
+                }
+            } else {
+                liveDictation.final(text)
+                updateNextWordPredictions()
+            }
+        }
+        voiceDictationEngine.onRmsChanged = { rms ->
+            ramblerGlowOverlay?.setRmsLevel(rms)
         }
         voiceDictationEngine.onCommandRecognized = { command ->
             val ic = currentInputConnection
@@ -548,6 +573,24 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         rootLayout?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBlurBackdrop() }
         frame.addView(rootLayout)
 
+        ramblerGlowOverlay = org.iosclone.keyboard.view.RamblerGlowOverlayView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                0,
+                Gravity.BOTTOM
+            )
+        }
+        frame.addView(ramblerGlowOverlay)
+        rootLayout?.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            ramblerGlowOverlay?.let { glow ->
+                if (glow.layoutParams.height != v.height) {
+                    glow.layoutParams = (glow.layoutParams as FrameLayout.LayoutParams).apply {
+                        height = v.height
+                    }
+                }
+            }
+        }
+
         keyPopupOverlayView = org.iosclone.keyboard.view.KeyPopupOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             setTheme(currentTheme)
@@ -762,20 +805,21 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
-    private fun isSearchInputField(): Boolean {
+    private fun isSearchOrUrlInputField(): Boolean {
         val info = currentInputEditorInfo ?: return false
         val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
         if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return true
+        val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
+        if (variation == android.text.InputType.TYPE_TEXT_VARIATION_URI) return true
         val hint = info.hintText?.toString().orEmpty().lowercase()
-        return "search" in hint || "find" in hint
+        return "search" in hint || "find" in hint || "url" in hint || "web address" in hint
     }
 
     private fun shouldUseOverlayBlurInsets(): Boolean {
         if (!preferences.overlayBlurInsets) return false
-        if (isSearchInputField()) return true
+        if (isSearchOrUrlInputField()) return true
         val pkg = currentInputEditorInfo?.packageName
-        if (!pkg.isNullOrBlank() && pkg in preferences.overlayBlurExcludedPackages) return false
-        return true
+        return !pkg.isNullOrBlank() && pkg in preferences.overlayBlurAllowedPackages
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -3037,6 +3081,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun setDictationUi(active: Boolean) {
         if (!active) liveDictation.stop()
         keyboardView?.dictationActive = active
+        ramblerGlowOverlay?.setActive(active)
         suggestionStripView?.setDictationStatus(if (active) "Listening…" else null)
     }
 

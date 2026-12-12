@@ -751,5 +751,10 @@
   "Blur Over App Content": "Sfocatura sul contenuto dell’app",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "Le barre di ricerca restano sfocate; chat e terminale mantengono i margini predefiniti",
   "Blur-Excluded Apps": "App escluse dalla sfocatura",
-  "Keep default insets in selected apps (except search bars)": "Mantieni i margini predefiniti nelle app selezionate (tranne le barre di ricerca)"
+  "Keep default insets in selected apps (except search bars)": "Mantieni i margini predefiniti nelle app selezionate (tranne le barre di ricerca)",
+  "Active on search & URL bars, plus selected apps": "Attivo su barre di ricerca e URL, oltre alle app selezionate",
+  "Blur-Enabled Apps": "App con sfocatura attiva",
+  "Also use overlay blur in these apps": "Usa la sfocatura in sovrimpressione anche in queste app",
+  "AI Voice Cleanup": "Pulizia vocale IA",
+  "Remove filler words and fix grammar using Gemini": "Rimuovi intercalari e correggi la grammatica con Gemini"
 }

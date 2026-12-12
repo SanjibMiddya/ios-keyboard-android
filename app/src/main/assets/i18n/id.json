@@ -751,5 +751,10 @@
   "Blur Over App Content": "Buram di Atas Konten Aplikasi",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "Bilah pencarian tetap buram; kotak obrolan dan terminal mempertahankan tata letak bawaan",
   "Blur-Excluded Apps": "Aplikasi Dikecualikan dari Buram",
-  "Keep default insets in selected apps (except search bars)": "Pertahankan tata letak bawaan di aplikasi terpilih (kecuali bilah pencarian)"
+  "Keep default insets in selected apps (except search bars)": "Pertahankan tata letak bawaan di aplikasi terpilih (kecuali bilah pencarian)",
+  "Active on search & URL bars, plus selected apps": "Aktif di bilah pencarian & URL, serta aplikasi terpilih",
+  "Blur-Enabled Apps": "Aplikasi dengan Buram Aktif",
+  "Also use overlay blur in these apps": "Gunakan juga buram overlay di aplikasi ini",
+  "AI Voice Cleanup": "Pembersihan Suara AI",
+  "Remove filler words and fix grammar using Gemini": "Hapus kata pengisi dan perbaiki tata bahasa dengan Gemini"
 }

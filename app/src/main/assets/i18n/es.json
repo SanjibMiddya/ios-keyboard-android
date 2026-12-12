@@ -751,5 +751,10 @@
   "Blur Over App Content": "Desenfoque sobre contenido",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "Las barras de búsqueda siguen desenfocadas; chat y terminal mantienen el ajuste normal",
   "Blur-Excluded Apps": "Apps excluidas del desenfoque",
-  "Keep default insets in selected apps (except search bars)": "Mantener ajuste normal en apps seleccionadas (excepto barras de búsqueda)"
+  "Keep default insets in selected apps (except search bars)": "Mantener ajuste normal en apps seleccionadas (excepto barras de búsqueda)",
+  "Active on search & URL bars, plus selected apps": "Activo en barras de búsqueda y URL, además de apps seleccionadas",
+  "Blur-Enabled Apps": "Apps con desenfoque",
+  "Also use overlay blur in these apps": "Usar también desenfoque superpuesto en estas apps",
+  "AI Voice Cleanup": "Limpieza de voz con IA",
+  "Remove filler words and fix grammar using Gemini": "Eliminar muletillas y corregir gramática con Gemini"
 }

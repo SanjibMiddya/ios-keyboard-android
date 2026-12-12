@@ -51,6 +51,7 @@ class VoiceDictationEngine(private val context: Context) {
     var onCommandRecognized: ((VoiceCommand) -> Unit)? = null
     var onDictationStateChanged: ((Boolean) -> Unit)? = null
     var onStatusChanged: ((String) -> Unit)? = null
+    var onRmsChanged: ((Float) -> Unit)? = null
     var onPermissionNeeded: (() -> Unit)? = null
     /** No engine can run; [message] explains what to do (e.g. download the offline model). */
     var onUnavailable: ((String) -> Unit)? = null
@@ -177,7 +178,7 @@ class VoiceDictationEngine(private val context: Context) {
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) { onStatusChanged?.invoke("Listening…") }
         override fun onBeginningOfSpeech() { noteSpeech() }
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) { onRmsChanged?.invoke(rmsdB) }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onEvent(eventType: Int, params: Bundle?) {}

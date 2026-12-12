@@ -751,5 +751,10 @@
   "Blur Over App Content": "Uygulama İçeriği Üzerinde Bulanıklık",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "Arama çubukları bulanık kalır; sohbet ve terminal kutuları varsayılan boşlukları korur",
   "Blur-Excluded Apps": "Bulanıklıktan Hariç Uygulamalar",
-  "Keep default insets in selected apps (except search bars)": "Seçili uygulamalarda varsayılan boşlukları koru (arama çubukları hariç)"
+  "Keep default insets in selected apps (except search bars)": "Seçili uygulamalarda varsayılan boşlukları koru (arama çubukları hariç)",
+  "Active on search & URL bars, plus selected apps": "Arama ve URL çubuklarında ve seçili uygulamalarda etkin",
+  "Blur-Enabled Apps": "Bulanıklık Etkin Uygulamalar",
+  "Also use overlay blur in these apps": "Bu uygulamalarda da üst katman bulanıklığı kullan",
+  "AI Voice Cleanup": "Yapay Zeka Ses Temizleme",
+  "Remove filler words and fix grammar using Gemini": "Gemini ile dolgu kelimeleri kaldır ve dil bilgisini düzelt"
 }

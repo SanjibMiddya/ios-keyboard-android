@@ -751,5 +751,10 @@
   "Blur Over App Content": "تمويه فوق محتوى التطبيق",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "تبقى أشرطة البحث مموهة؛ وتحافظ مربعات الدردشة والطرفية على الهوامش الافتراضية",
   "Blur-Excluded Apps": "التطبيقات المستثناة من التمويه",
-  "Keep default insets in selected apps (except search bars)": "الاحتفاظ بالهوامش الافتراضية في التطبيقات المحددة (باستثناء أشرطة البحث)"
+  "Keep default insets in selected apps (except search bars)": "الاحتفاظ بالهوامش الافتراضية في التطبيقات المحددة (باستثناء أشرطة البحث)",
+  "Active on search & URL bars, plus selected apps": "نشط في أشرطة البحث والروابط والتطبيقات المحددة",
+  "Blur-Enabled Apps": "التطبيقات المفعّل بها التمويه",
+  "Also use overlay blur in these apps": "استخدام التمويه العلوي أيضاً في هذه التطبيقات",
+  "AI Voice Cleanup": "تحسين الإملاء الصوتي بالذكاء الاصطناعي",
+  "Remove filler words and fix grammar using Gemini": "إزالة كلمات الحشو وتصحيح القواعد باستخدام Gemini"
 }

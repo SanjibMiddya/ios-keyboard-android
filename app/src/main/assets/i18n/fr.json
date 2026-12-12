@@ -751,5 +751,10 @@
   "Blur Over App Content": "Flou sur le contenu de l’app",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "Les barres de recherche restent floutées ; les champs de chat et terminal gardent leurs marges",
   "Blur-Excluded Apps": "Apps exclues du flou",
-  "Keep default insets in selected apps (except search bars)": "Conserver les marges par défaut dans ces apps (sauf barres de recherche)"
+  "Keep default insets in selected apps (except search bars)": "Conserver les marges par défaut dans ces apps (sauf barres de recherche)",
+  "Active on search & URL bars, plus selected apps": "Actif sur les barres de recherche et d’URL, plus les apps choisies",
+  "Blur-Enabled Apps": "Apps avec flou activé",
+  "Also use overlay blur in these apps": "Utiliser aussi le flou superposé dans ces apps",
+  "AI Voice Cleanup": "Nettoyage vocal IA",
+  "Remove filler words and fix grammar using Gemini": "Supprimer les tics de langage et corriger la grammaire avec Gemini"
 }

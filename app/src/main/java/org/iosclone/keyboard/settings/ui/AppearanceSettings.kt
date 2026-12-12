@@ -278,11 +278,11 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
             )
             if (config.glassBlur) {
                 var overlayBlur by remember { mutableStateOf(prefs.overlayBlurInsets) }
-                var excludedPkgs by remember { mutableStateOf(prefs.overlayBlurExcludedPackages) }
-                var showExcludedDialog by remember { mutableStateOf(false) }
+                var allowedPkgs by remember { mutableStateOf(prefs.overlayBlurAllowedPackages) }
+                var showAllowedDialog by remember { mutableStateOf(false) }
                 IOSSettingsToggleRow(
                     title = "Blur Over App Content",
-                    subtitle = "Search bars stay blurred; chat and terminal boxes keep default insets",
+                    subtitle = "Active on search & URL bars, plus selected apps",
                     checked = overlayBlur,
                     onCheckedChange = {
                         overlayBlur = it
@@ -291,18 +291,18 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
                 )
                 if (overlayBlur) {
                     IOSSettingsActionRow(
-                        title = "Blur-Excluded Apps",
-                        subtitle = "Keep default insets in selected apps (except search bars)",
-                        trailingText = if (excludedPkgs.isEmpty()) null else "${excludedPkgs.size}",
-                        onClick = { showExcludedDialog = true }
+                        title = "Blur-Enabled Apps",
+                        subtitle = "Also use overlay blur in these apps",
+                        trailingText = if (allowedPkgs.isEmpty()) null else "${allowedPkgs.size}",
+                        onClick = { showAllowedDialog = true }
                     )
                 }
-                if (showExcludedDialog) {
+                if (showAllowedDialog) {
                     val darkDialog = isSystemInDarkTheme()
                     val cardBg = if (darkDialog) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
                     val titleColor = if (darkDialog) Color(0xFFFFFFFF) else Color(0xFF000000)
-                    var draft by remember { mutableStateOf(excludedPkgs.joinToString(", ")) }
-                    androidx.compose.ui.window.Dialog(onDismissRequest = { showExcludedDialog = false }) {
+                    var draft by remember { mutableStateOf(allowedPkgs.joinToString(", ")) }
+                    androidx.compose.ui.window.Dialog(onDismissRequest = { showAllowedDialog = false }) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -311,14 +311,14 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("Blur-Excluded Apps", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = titleColor)
-                            Text("Keep default insets in selected apps (except search bars)", fontSize = 13.sp, color = IOSLightTextSecondary)
+                            Text("Blur-Enabled Apps", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = titleColor)
+                            Text("Also use overlay blur in these apps", fontSize = 13.sp, color = IOSLightTextSecondary)
                             AndroidView(
                                 modifier = Modifier.fillMaxWidth(),
                                 factory = { ctx ->
                                     android.widget.EditText(ctx).apply {
                                         setText(draft)
-                                        hint = "com.whatsapp, com.termux"
+                                        hint = "com.android.chrome"
                                         isSingleLine = false
                                         setTextColor(if (darkDialog) android.graphics.Color.WHITE else android.graphics.Color.BLACK)
                                         addTextChangedListener(object : android.text.TextWatcher {
@@ -341,7 +341,7 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
                                     color = IOSLightTextSecondary,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showExcludedDialog = false }
+                                        .clickable { showAllowedDialog = false }
                                         .padding(horizontal = 14.dp, vertical = 8.dp)
                                 )
                                 Text(
@@ -356,9 +356,9 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
                                                 .map { it.trim() }
                                                 .filter { it.isNotEmpty() }
                                                 .toSet()
-                                            prefs.overlayBlurExcludedPackages = cleaned
-                                            excludedPkgs = cleaned
-                                            showExcludedDialog = false
+                                            prefs.overlayBlurAllowedPackages = cleaned
+                                            allowedPkgs = cleaned
+                                            showAllowedDialog = false
                                         }
                                         .padding(horizontal = 14.dp, vertical = 8.dp)
                                 )

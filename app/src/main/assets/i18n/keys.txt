@@ -751,3 +751,8 @@ Blur Over App Content
 Search bars stay blurred; chat and terminal boxes keep default insets
 Blur-Excluded Apps
 Keep default insets in selected apps (except search bars)
+Active on search & URL bars, plus selected apps
+Blur-Enabled Apps
+Also use overlay blur in these apps
+AI Voice Cleanup
+Remove filler words and fix grammar using Gemini

@@ -751,5 +751,10 @@
   "Blur Over App Content": "앱 콘텐츠 위 흐림 효과",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "검색창은 흐림 효과를 유지하고 채팅 및 터미널 입력창은 기본 여백을 유지합니다",
   "Blur-Excluded Apps": "흐림 효과 제외 앱",
-  "Keep default insets in selected apps (except search bars)": "선택한 앱에서 검색창을 제외하고 기본 여백을 유지합니다"
+  "Keep default insets in selected apps (except search bars)": "선택한 앱에서 검색창을 제외하고 기본 여백을 유지합니다",
+  "Active on search & URL bars, plus selected apps": "검색창, URL 표시줄 및 선택한 앱에서 활성화",
+  "Blur-Enabled Apps": "흐림 효과 사용 앱",
+  "Also use overlay blur in these apps": "이 앱에서도 오버레이 흐림 효과 사용",
+  "AI Voice Cleanup": "AI 음성 정리",
+  "Remove filler words and fix grammar using Gemini": "Gemini로 군말을 제거하고 문법을 교정합니다"
 }

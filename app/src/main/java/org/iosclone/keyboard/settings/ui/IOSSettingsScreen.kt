@@ -109,6 +109,7 @@ private fun IOSSettingsScreenContent(prefs: KeyboardPreferences, onAutoUpdateCha
     var spacebarTrackpad by remember { mutableStateOf(prefs.spacebarTrackpadEnabled) }
     var writingTools by remember { mutableStateOf(prefs.writingToolsEnabled) }
     var dictationAutoPunctuation by remember { mutableStateOf(prefs.dictationAutoPunctuation) }
+    var aiVoiceCleanup by remember { mutableStateOf(prefs.aiVoiceCleanupEnabled) }
     var dictationEnabled by remember { mutableStateOf(prefs.dictationEnabled) }
     var dictationEngine by remember { mutableStateOf(prefs.dictationEngine) }
     val voiceLocale = prefs.activeLanguage.localeCode
@@ -1221,6 +1222,15 @@ private fun IOSSettingsScreenContent(prefs: KeyboardPreferences, onAutoUpdateCha
                     onCheckedChange = {
                         dictationAutoPunctuation = it
                         prefs.dictationAutoPunctuation = it
+                    }
+                )
+                IOSSettingsToggleRow(
+                    title = "AI Voice Cleanup",
+                    subtitle = "Remove filler words and fix grammar using Gemini",
+                    checked = aiVoiceCleanup,
+                    onCheckedChange = {
+                        aiVoiceCleanup = it
+                        prefs.aiVoiceCleanupEnabled = it
                     }
                 )
                 IOSSettingsActionRow(

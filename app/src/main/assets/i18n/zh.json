@@ -751,5 +751,10 @@
   "Blur Over App Content": "应用内容上方模糊",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "搜索栏保持模糊；聊天和终端输入框保持默认边距",
   "Blur-Excluded Apps": "排除模糊的应用",
-  "Keep default insets in selected apps (except search bars)": "在所选应用中保持默认边距（搜索栏除外）"
+  "Keep default insets in selected apps (except search bars)": "在所选应用中保持默认边距（搜索栏除外）",
+  "Active on search & URL bars, plus selected apps": "在搜索栏、网址栏及所选应用中启用",
+  "Blur-Enabled Apps": "启用模糊的应用",
+  "Also use overlay blur in these apps": "在这些应用中也使用叠加模糊",
+  "AI Voice Cleanup": "AI 语音整理",
+  "Remove filler words and fix grammar using Gemini": "使用 Gemini 去除语气词并修正语法"
 }

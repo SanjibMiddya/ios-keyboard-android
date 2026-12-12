@@ -541,15 +541,17 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getBoolean("overlay_blur_insets", true)
         set(value) = prefs.edit().putBoolean("overlay_blur_insets", value).apply()
 
-    /** Packages that keep default adjustResize insets unless the field is a search bar (IME_ACTION_SEARCH). */
-    var overlayBlurExcludedPackages: Set<String>
-        get() {
-            val defaultPkgs = "com.whatsapp,com.whatsapp.w4b,org.telegram.messenger,com.termux"
-            return prefs.getString("overlay_blur_excluded_packages", defaultPkgs)
-                ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
-                ?: defaultPkgs.split(',').toSet()
-        }
-        set(value) = prefs.edit().putString("overlay_blur_excluded_packages", value.joinToString(",")).apply()
+    /** Whitelist of packages that also use overlay blur in addition to search and browser URL bars. */
+    var overlayBlurAllowedPackages: Set<String>
+        get() = prefs.getString("overlay_blur_allowed_packages", "")
+            ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+            ?: emptySet()
+        set(value) = prefs.edit().putString("overlay_blur_allowed_packages", value.joinToString(",")).apply()
+
+    /** Rambler-style AI cleanup for voice dictation using the configured Gemini API key. */
+    var aiVoiceCleanupEnabled: Boolean
+        get() = prefs.getBoolean("ai_voice_cleanup_enabled", true)
+        set(value) = prefs.edit().putBoolean("ai_voice_cleanup_enabled", value).apply()
 
     /** Your own text on the space bar (empty = none, like iOS). */
     var spaceBarText: String

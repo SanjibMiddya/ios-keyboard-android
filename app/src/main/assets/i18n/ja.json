@@ -751,5 +751,10 @@
   "Blur Over App Content": "アプリ画面上のぼかし",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "検索バーはぼかしを維持し、チャットや端末の入力欄は標準配置を保ちます",
   "Blur-Excluded Apps": "ぼかし除外アプリ",
-  "Keep default insets in selected apps (except search bars)": "選択したアプリでは検索バーを除き標準の余白を維持します"
+  "Keep default insets in selected apps (except search bars)": "選択したアプリでは検索バーを除き標準の余白を維持します",
+  "Active on search & URL bars, plus selected apps": "検索バー・URLバーおよび選択したアプリで有効",
+  "Blur-Enabled Apps": "ぼかし有効アプリ",
+  "Also use overlay blur in these apps": "これらのアプリでもオーバーレイぼかしを使用",
+  "AI Voice Cleanup": "AI音声クリーンアップ",
+  "Remove filler words and fix grammar using Gemini": "Geminiで言い淀みを除き文法を整えます"
 }

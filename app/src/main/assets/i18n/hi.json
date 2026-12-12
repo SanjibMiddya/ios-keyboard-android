@@ -751,5 +751,10 @@
   "Blur Over App Content": "ऐप सामग्री के ऊपर ब्लर",
   "Search bars stay blurred; chat and terminal boxes keep default insets": "सर्च बार ब्लर रहते हैं; चैट और टर्मिनल बॉक्स डिफ़ॉल्ट इनसेट रखते हैं",
   "Blur-Excluded Apps": "ब्लर से बाहर रखे गए ऐप",
-  "Keep default insets in selected apps (except search bars)": "चुने गए ऐप में डिफ़ॉल्ट इनसेट रखें (सर्च बार को छोड़कर)"
+  "Keep default insets in selected apps (except search bars)": "चुने गए ऐप में डिफ़ॉल्ट इनसेट रखें (सर्च बार को छोड़कर)",
+  "Active on search & URL bars, plus selected apps": "सर्च और URL बार तथा चुने गए ऐप में सक्रिय",
+  "Blur-Enabled Apps": "ब्लर सक्षम ऐप",
+  "Also use overlay blur in these apps": "इन ऐप में भी ओवरले ब्लर का उपयोग करें",
+  "AI Voice Cleanup": "AI वॉइस क्लीनअप",
+  "Remove filler words and fix grammar using Gemini": "Gemini से अनावश्यक शब्द हटाएँ और व्याकरण सुधारें"
 }
