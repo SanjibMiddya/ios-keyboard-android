@@ -829,11 +829,27 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
+    private fun isWhatsAppSearchField(info: EditorInfo): Boolean {
+        val pkg = info.packageName.orEmpty()
+        if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return false
+        val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (info.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        if (!noEnterAction && action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return true
+        val hint = info.hintText?.toString().orEmpty().lowercase()
+        val label = info.label?.toString().orEmpty().lowercase()
+        return "search" in hint || "search" in label
+    }
+
     private fun isGeminiOrChatField(info: EditorInfo): Boolean {
         val pkg = info.packageName.orEmpty()
         // Gemini runs inside both com.google.android.apps.bard and com.google.android.googlequicksearchbox.
         if (pkg == "com.google.android.apps.bard") return true
         if (pkg.startsWith("com.termux")) return true
+        // WhatsApp: Search bar has IME_ACTION_SEARCH (0x10000003) with multiline flag & null hint;
+        // Chat/reply boxes have IME_FLAG_NO_ENTER_ACTION / DONE / SEND with null hint.
+        if (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
+            return !isWhatsAppSearchField(info)
+        }
         val hint = info.hintText?.toString().orEmpty().lowercase()
         val label = info.label?.toString().orEmpty().lowercase()
         val combined = "$hint $label"
@@ -851,6 +867,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun isSearchOrUrlInputField(): Boolean {
         val info = currentInputEditorInfo ?: return false
         if (isGeminiOrChatField(info)) return false
+        if (isWhatsAppSearchField(info)) return true
 
         val hint = info.hintText?.toString().orEmpty().lowercase()
         val label = info.label?.toString().orEmpty().lowercase()
@@ -860,7 +877,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
         if (variation == android.text.InputType.TYPE_TEXT_VARIATION_URI) return true
 
-        // 2. Explicit Search bars (e.g. WhatsApp "Ask Meta AI or Search", Settings Search, Play Store Search)
+        // 2. Explicit Search bars (Settings Search, Play Store Search, etc.)
         if ("search" in combined || "find" in combined) return true
 
         // 3. Single-line IME_ACTION_SEARCH inputs
@@ -903,6 +920,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         super.onStartInputView(info, restarting)
         if (::clipboardHelper.isInitialized) clipboardHelper.refreshFromSystem()
         rootLayout?.requestLayout()
+        window?.window?.decorView?.requestLayout()
         appearanceCache = null
         rootFrame?.post { updateBottomGap() }
 
@@ -1632,6 +1650,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     }
 
     private fun showEmojiPicker() {
+        if (voiceDictationEngine.isDictationActive) {
+            cancelDictation()
+            return
+        }
         val picker = ensureEmojiPicker()
         picker.setRecents(preferences.recentEmojis.take(32))
         picker.showGlobe = preferences.enabledLanguages.size > 1
@@ -2063,7 +2085,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         updateKeyboardLayout()
     }
 
-    override fun onEmojiPickerRequested() = showEmojiPicker()
+    override fun onEmojiPickerRequested() {
+        if (voiceDictationEngine.isDictationActive) { cancelDictation(); return }
+        showEmojiPicker()
+    }
 
     override fun onAccentBar(items: List<String>?, selectedIndex: Int) {
         suggestionStripView?.showAccentBar(items, selectedIndex)
@@ -2073,6 +2098,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     /** Globe / emoji held: the iOS keyboard menu (SS: Keyboard Settings…, languages, Emoji…). */
     override fun onGlobeLongPress(anchor: RectF) {
+        if (voiceDictationEngine.isDictationActive) { cancelDictation(); return }
         val kv = keyboardView ?: return
         openMenu?.dismiss()
         val menu = IOSContextMenu(this, currentTheme)

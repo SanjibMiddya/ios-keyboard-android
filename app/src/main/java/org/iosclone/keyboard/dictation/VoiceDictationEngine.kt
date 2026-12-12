@@ -82,9 +82,46 @@ class VoiceDictationEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Returns true when a phone/VoIP call is active or another app is actively capturing
+     * microphone audio (ignoring silenced sessions, REMOTE_SUBMIX, and passive HOTWORD listeners).
+     */
+    fun isMicrophoneBusy(): Boolean {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                ?: return false
+            val mode = am.mode
+            if (mode == android.media.AudioManager.MODE_IN_CALL ||
+                mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+                mode == android.media.AudioManager.MODE_RINGTONE ||
+                mode >= 4
+            ) {
+                return true
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                val configs = am.activeRecordingConfigurations
+                val busy = configs.any { cfg ->
+                    val silenced = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        cfg.isClientSilenced
+                    } else false
+                    val src = cfg.clientAudioSource
+                    !silenced && src != android.media.MediaRecorder.AudioSource.REMOTE_SUBMIX && src < 1997
+                }
+                if (busy) return true
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun startListening(localeCode: String = "en-US") {
         locale = localeCode
         if (!hasAudioPermission()) { onPermissionNeeded?.invoke(); return }
+        if (isMicrophoneBusy()) {
+            onUnavailable?.invoke("Microphone is in use by another app")
+            return
+        }
         val engine = resolveEngine(localeCode)
         if (engine == null) {
             val size = VoskModels.info(localeCode)?.sizeMb
