@@ -756,5 +756,7 @@
   "Blur-Enabled Apps": "ぼかし有効アプリ",
   "Also use overlay blur in these apps": "これらのアプリでもオーバーレイぼかしを使用",
   "AI Voice Cleanup": "AI音声クリーンアップ",
-  "Remove filler words and fix grammar using Gemini": "Geminiで言い淀みを除き文法を整えます"
+  "Remove filler words and fix grammar using Gemini": "Geminiで言い淀みを除き文法を整えます",
+  "Auto-Capture Screenshots & Photos": "スクリーンショットと写真を自動取得",
+  "Add recent screenshots and photos to clipboard": "最近のスクリーンショットや写真をクリップボードに追加"
 }

@@ -756,5 +756,7 @@
   "Blur-Enabled Apps": "App con sfocatura attiva",
   "Also use overlay blur in these apps": "Usa la sfocatura in sovrimpressione anche in queste app",
   "AI Voice Cleanup": "Pulizia vocale IA",
-  "Remove filler words and fix grammar using Gemini": "Rimuovi intercalari e correggi la grammatica con Gemini"
+  "Remove filler words and fix grammar using Gemini": "Rimuovi intercalari e correggi la grammatica con Gemini",
+  "Auto-Capture Screenshots & Photos": "Acquisisci automaticamente screenshot e foto",
+  "Add recent screenshots and photos to clipboard": "Aggiungi screenshot e foto recenti agli appunti"
 }

@@ -756,5 +756,7 @@
   "Blur-Enabled Apps": "ब्लर सक्षम ऐप",
   "Also use overlay blur in these apps": "इन ऐप में भी ओवरले ब्लर का उपयोग करें",
   "AI Voice Cleanup": "AI वॉइस क्लीनअप",
-  "Remove filler words and fix grammar using Gemini": "Gemini से अनावश्यक शब्द हटाएँ और व्याकरण सुधारें"
+  "Remove filler words and fix grammar using Gemini": "Gemini से अनावश्यक शब्द हटाएँ और व्याकरण सुधारें",
+  "Auto-Capture Screenshots & Photos": "स्क्रीनशॉट और फ़ोटो ऑटो-कैप्चर करें",
+  "Add recent screenshots and photos to clipboard": "हाल के स्क्रीनशॉट और फ़ोटो क्लिपबोर्ड में जोड़ें"
 }

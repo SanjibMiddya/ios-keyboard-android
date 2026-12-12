@@ -756,5 +756,7 @@
   "Blur-Enabled Apps": "Приложения с размытием",
   "Also use overlay blur in these apps": "Также использовать размытие поверх в этих приложениях",
   "AI Voice Cleanup": "ИИ-очистка диктовки",
-  "Remove filler words and fix grammar using Gemini": "Удаление слов-паразитов и исправление грамматики через Gemini"
+  "Remove filler words and fix grammar using Gemini": "Удаление слов-паразитов и исправление грамматики через Gemini",
+  "Auto-Capture Screenshots & Photos": "Автозахват скриншотов и фото",
+  "Add recent screenshots and photos to clipboard": "Добавлять недавние скриншоты и фото в буфер обмена"
 }

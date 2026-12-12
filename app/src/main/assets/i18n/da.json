@@ -756,5 +756,7 @@
   "Blur-Enabled Apps": "Apps med sløring",
   "Also use overlay blur in these apps": "Brug også sløring over indhold i disse apps",
   "AI Voice Cleanup": "AI-stemmeoprydning",
-  "Remove filler words and fix grammar using Gemini": "Fjern fyldord og ret grammatik med Gemini"
+  "Remove filler words and fix grammar using Gemini": "Fjern fyldord og ret grammatik med Gemini",
+  "Auto-Capture Screenshots & Photos": "Registrer skærmbilleder og fotos automatisk",
+  "Add recent screenshots and photos to clipboard": "Tilføj seneste skærmbilleder og fotos til udklipsholderen"
 }

@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Microphone permission for voice dictation -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Optional media permissions to auto-surface recent screenshots/photos in clipboard -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- In-app APK update installation permission -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Silent self-updates on Android 12+ (only when we are the installer of record) -->

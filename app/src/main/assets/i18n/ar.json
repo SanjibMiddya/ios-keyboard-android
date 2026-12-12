@@ -756,5 +756,7 @@
   "Blur-Enabled Apps": "التطبيقات المفعّل بها التمويه",
   "Also use overlay blur in these apps": "استخدام التمويه العلوي أيضاً في هذه التطبيقات",
   "AI Voice Cleanup": "تحسين الإملاء الصوتي بالذكاء الاصطناعي",
-  "Remove filler words and fix grammar using Gemini": "إزالة كلمات الحشو وتصحيح القواعد باستخدام Gemini"
+  "Remove filler words and fix grammar using Gemini": "إزالة كلمات الحشو وتصحيح القواعد باستخدام Gemini",
+  "Auto-Capture Screenshots & Photos": "التقاط لقطات الشاشة والصور تلقائياً",
+  "Add recent screenshots and photos to clipboard": "إضافة لقطات الشاشة والصور الحديثة إلى الحافظة"
 }

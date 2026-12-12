@@ -254,6 +254,10 @@ private fun IOSSettingsScreenContent(prefs: KeyboardPreferences, onAutoUpdateCha
 
     var clipboardHistory by remember { mutableStateOf(prefs.clipboardHistoryEnabled) }
     var clipboardAutoSuggest by remember { mutableStateOf(prefs.clipboardAutoSuggest) }
+    var clipboardCaptureScreenshots by remember { mutableStateOf(prefs.clipboardCaptureScreenshots) }
+    val mediaPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     var translationEnabled by remember { mutableStateOf(prefs.translationEnabled) }
     var showDownloads by remember { mutableStateOf(false) }
@@ -1390,6 +1394,25 @@ private fun IOSSettingsScreenContent(prefs: KeyboardPreferences, onAutoUpdateCha
                     onCheckedChange = {
                         clipboardAutoSuggest = it
                         prefs.clipboardAutoSuggest = it
+                    }
+                )
+                IOSSettingsToggleRow(
+                    title = "Auto-Capture Screenshots & Photos",
+                    subtitle = "Add recent screenshots and photos to clipboard",
+                    checked = clipboardCaptureScreenshots,
+                    onCheckedChange = { enabled ->
+                        clipboardCaptureScreenshots = enabled
+                        prefs.clipboardCaptureScreenshots = enabled
+                        if (enabled) {
+                            val perm = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                android.Manifest.permission.READ_MEDIA_IMAGES
+                            } else {
+                                android.Manifest.permission.READ_EXTERNAL_STORAGE
+                            }
+                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                runCatching { mediaPermLauncher.launch(perm) }
+                            }
+                        }
                     }
                 )
                 ClipboardExpiryRow(prefs, dialogs)

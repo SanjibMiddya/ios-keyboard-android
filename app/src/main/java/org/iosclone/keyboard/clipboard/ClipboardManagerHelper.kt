@@ -1,12 +1,21 @@
 package org.iosclone.keyboard.clipboard
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.util.Log
+import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.core.content.FileProvider
@@ -28,9 +37,14 @@ class ClipboardManagerHelper(private val context: Context) {
 
     /** When false, copies are not saved to the history (quick paste still works). */
     var historyEnabled: () -> Boolean = { true }
+    /** When true and Photos permission is granted, recent screenshots/photos appear in clipboard. */
+    var screenshotsEnabled: () -> Boolean = { true }
 
     @Volatile private var ignoreNextClipChange = false
     private var lastProcessedSignature: String? = null
+    @Volatile private var lastProcessedMediaSig: String? = null
+    private var mediaObserverRegistered = false
+    private val mediaExecutor = Executors.newSingleThreadExecutor()
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (ignoreNextClipChange) {
@@ -40,18 +54,101 @@ class ClipboardManagerHelper(private val context: Context) {
         checkCurrentClip()
     }
 
+    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            checkRecentMediaImages()
+        }
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            checkRecentMediaImages()
+        }
+    }
+
+    fun hasMediaImagesPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val full = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+            val partial = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ContextCompat.checkSelfPermission(context, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == PackageManager.PERMISSION_GRANTED
+            } else false
+            full || partial
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun ensureMediaObserver() {
+        if (mediaObserverRegistered || !screenshotsEnabled() || !hasMediaImagesPermission()) return
+        try {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                mediaObserver
+            )
+            mediaObserverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register MediaStore observer", e)
+        }
+    }
+
     fun startListening() {
         clipboard?.addPrimaryClipChangedListener(clipListener)
         checkCurrentClip()
+        ensureMediaObserver()
+        checkRecentMediaImages()
     }
 
     fun stopListening() {
         clipboard?.removePrimaryClipChangedListener(clipListener)
+        if (mediaObserverRegistered) {
+            try {
+                context.contentResolver.unregisterContentObserver(mediaObserver)
+            } catch (_: Exception) {}
+            mediaObserverRegistered = false
+        }
     }
 
-    /** Re-reads the system clipboard when the IME gains focus (required on Android 10+). */
+    /** Re-reads the system clipboard and checks for recent screenshots/photos when the IME gains focus. */
     fun refreshFromSystem() {
         checkCurrentClip()
+        ensureMediaObserver()
+        checkRecentMediaImages()
+    }
+
+    private fun checkRecentMediaImages() {
+        if (!screenshotsEnabled() || !hasMediaImagesPermission()) return
+        mediaExecutor.execute {
+            try {
+                val projection = arrayOf(
+                    MediaStore.Images.Media._ID,
+                    MediaStore.Images.Media.DATE_ADDED,
+                    MediaStore.Images.Media.MIME_TYPE
+                )
+                val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use
+                    val id = cursor.getLong(0)
+                    val dateAddedSec = cursor.getLong(1)
+                    val mime = cursor.getString(2)?.takeIf { it.startsWith("image/") } ?: "image/png"
+                    val addedMs = dateAddedSec * 1000L
+                    val age = System.currentTimeMillis() - addedMs
+                    if (age !in -15_000L..OFFER_FOR_MS) return@use
+
+                    val mediaSig = "M:$id:$dateAddedSec"
+                    if (mediaSig == lastProcessedMediaSig) return@use
+                    lastProcessedMediaSig = mediaSig
+
+                    val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    handleImageClip(contentUri, mime, null, addedMs, true)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed scanning recent screenshots/photos", e)
+            }
+        }
     }
 
     fun getRecentClips(): List<ClipboardEntry> {

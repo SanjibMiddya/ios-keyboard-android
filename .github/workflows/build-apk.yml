@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Debug and Release APKs
+    name: Build Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -74,14 +74,6 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        # Debug builds use the same key as release (updates install in place), so they need the passwords too.
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew assembleDebug --stacktrace
-
       - name: Build Release APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
@@ -97,16 +89,8 @@ jobs:
           for abi in arm64-v8a:arm64 armeabi-v7a:armv7; do
             src="${abi%%:*}"; tag="${abi##*:}"
             mv "app/build/outputs/apk/release/app-${src}-release.apk" "app/build/outputs/apk/release/iOSKeyboard-${VERSION}-${tag}.apk"
-            mv "app/build/outputs/apk/debug/app-${src}-debug.apk" "app/build/outputs/apk/debug/iOSKeyboard-${VERSION}-${tag}-debug.apk"
           done
-          ls -la app/build/outputs/apk/*/
-
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-keyboard-debug
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 14
+          ls -la app/build/outputs/apk/release/
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
@@ -132,7 +116,6 @@ jobs:
         with:
           files: |
             app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/debug/*.apk
           draft: false
           prerelease: false
           generate_release_notes: false

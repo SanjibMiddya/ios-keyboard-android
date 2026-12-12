@@ -79,6 +79,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private var rootFrame: FrameLayout? = null
     private var rootLayout: LinearLayout? = null
     private var ramblerGlowOverlay: org.iosclone.keyboard.view.RamblerGlowOverlayView? = null
+    private var pendingMathResult: String? = null
     private var panelDrawable: LiquidGlassPanelDrawable? = null
     private var keyPopupOverlayView: org.iosclone.keyboard.view.KeyPopupOverlayView? = null
     private var suggestionStripView: SuggestionStripView? = null
@@ -200,6 +201,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
         org.iosclone.keyboard.settings.UpdateJobService.sync(this)
         clipboardHelper.historyEnabled = { preferences.clipboardHistoryEnabled }
+        clipboardHelper.screenshotsEnabled = { preferences.clipboardCaptureScreenshots }
         clipboardHelper.startListening()
         clipboardHelper.onNewClipAvailable = { clip ->
             mainHandler.post {
@@ -295,7 +297,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             setDictationUi(false)
             showStripMessage(message)
         }
-        voiceDictationEngine.onDictationStateChanged = { listening -> if (!listening) setDictationUi(false) }
+        voiceDictationEngine.onDictationStateChanged = { listening -> setDictationUi(listening) }
     }
 
     override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
@@ -627,7 +629,16 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         // 1. Prediction bar
         suggestionStripView = SuggestionStripView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt())
-            onCandidateSelected = { candidate -> commitCandidate(candidate) }
+            onCandidateSelected = { candidate ->
+                if (pendingMathResult != null && candidate == pendingMathResult) {
+                    pendingMathResult = null
+                    currentInputConnection?.commitText(candidate, 1)
+                    updateNextWordPredictions()
+                } else {
+                    pendingMathResult = null
+                    commitCandidate(candidate)
+                }
+            }
             onQuickPasteSelected = { pasteText ->
                 val img = quickPasteImageEntry
                 if (img != null && pasteText == QUICK_PASTE_IMAGE_LABEL) {
@@ -814,19 +825,27 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     private fun isSearchOrUrlInputField(): Boolean {
         val info = currentInputEditorInfo ?: return false
-        val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
-        if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return true
+        val pkg = info.packageName.orEmpty()
+        // Never auto-treat Gemini or chat-style apps as top search bars.
+        if (pkg == "com.google.android.apps.bard") return false
+        // True search and URL bars are single-line fields without NO_ENTER_ACTION.
+        val isMultiLine = (info.inputType and (
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
+        )) != 0
+        if (isMultiLine) return false
         val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
         if (variation == android.text.InputType.TYPE_TEXT_VARIATION_URI) return true
-        val hint = info.hintText?.toString().orEmpty().lowercase()
-        return "search" in hint || "find" in hint || "url" in hint || "web address" in hint
+        val noEnterAction = (info.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+        return !noEnterAction && action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
     }
 
     private fun shouldUseOverlayBlurInsets(): Boolean {
         if (!preferences.overlayBlurInsets) return false
-        if (isSearchOrUrlInputField()) return true
         val pkg = currentInputEditorInfo?.packageName
-        return !pkg.isNullOrBlank() && pkg in preferences.overlayBlurAllowedPackages
+        if (!pkg.isNullOrBlank() && pkg in preferences.overlayBlurAllowedPackages) return true
+        return isSearchOrUrlInputField()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -2508,10 +2527,33 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             touchPoints = currentWordTouches.takeIf { it.size == wordBuffer.length },
             keyMatrix = keyMatrix
         )
+        if (tryShowInlineCalculator()) return
         suggestionStripView?.setSuggestions(result)
     }
 
+    private fun tryShowInlineCalculator(): Boolean {
+        val ic = currentInputConnection ?: return false
+        val rawBefore = ic.getTextBeforeCursor(80, 0)?.toString().orEmpty()
+        val answer = org.iosclone.keyboard.dictionary.InlineCalculator.evaluateTrailingEquals(rawBefore)
+        if (answer != null) {
+            pendingMathResult = answer
+            suggestionStripView?.setSuggestions(
+                org.iosclone.keyboard.dictionary.AutocorrectResult(
+                    centerCandidate = answer,
+                    leftCandidate = "",
+                    rightCandidate = "",
+                    isExactMatch = true,
+                    rawTypedWord = ""
+                )
+            )
+            return true
+        }
+        pendingMathResult = null
+        return false
+    }
+
     private fun updateNextWordPredictions() {
+        if (tryShowInlineCalculator()) return
         if (!preferences.predictiveTextEnabled) {
             suggestionStripView?.clearSuggestions()
             return
@@ -3080,7 +3122,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         showMainKeyboard()
         voiceDictationEngine.startListening(currentLanguage.localeCode.replace('_', '-'))
         if (voiceDictationEngine.isDictationActive) {
-            keyboardView?.dictationActive = true
+            setDictationUi(true)
         }
     }
 
