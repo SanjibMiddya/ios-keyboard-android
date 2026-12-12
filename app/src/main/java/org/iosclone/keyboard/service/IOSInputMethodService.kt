@@ -284,6 +284,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                 append(lastDictationPartial)
             }.trim()
             suggestionStripView?.setDictationStatus(preview.ifEmpty { "Listening…" })
+            if (!voiceDictationEngine.isDictationActive && !wtDescribeActive && !emojiSearchActive) liveDictation.partial(partial)
         }
         voiceDictationEngine.onStatusChanged = { status ->
             if (voiceDictationEngine.isDictationActive) suggestionStripView?.setDictationStatus(status)

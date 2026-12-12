@@ -177,9 +177,8 @@ class ClipboardManagerHelper(private val context: Context) {
                         if (age > historyWindowMs || age < -60_000L) continue
 
                         val mediaSig = "M:$id:$modSec"
-                        synchronized(processedMediaSigs) {
-                            if (mediaSig in processedMediaSigs) continue
-                        }
+                        val seen = synchronized(processedMediaSigs) { mediaSig in processedMediaSigs }
+                        if (seen) continue
                         val mime = cursor.getString(3)?.takeIf { it.startsWith("image/") } ?: "image/png"
                         val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                         candidates.add(Triple(contentUri, mime, tsMs to mediaSig))
