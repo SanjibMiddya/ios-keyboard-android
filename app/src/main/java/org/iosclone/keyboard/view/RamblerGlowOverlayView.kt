@@ -1,6 +1,5 @@
 package org.iosclone.keyboard.view
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,7 +9,6 @@ import android.graphics.Shader
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -20,7 +18,7 @@ import kotlin.math.sin
  *  - Listening: Crossfades smoothly into a dreamy icy-blue / periwinkle / soft lavender mist that drifts
  *    organically and swells/brightens smoothly in sync with live microphone RMS levels.
  *  - Closing (0..420ms): Brief soft chromatic shimmer that contracts and fades out smoothly to GONE.
- * 100% GPU hardware-accelerated using feathered RadialGradient lobes (zero hard borders).
+ * Driven by Choreographer (postInvalidateOnAnimation) for native 120Hz fluidity and Robolectric test safety.
  */
 class RamblerGlowOverlayView @JvmOverloads constructor(
     context: Context,
@@ -37,7 +35,7 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
 
     private var phase = Phase.IDLE
     private var phaseStartMs = 0L
-    private var animTimeSec = 0f
+    private var lastFrameMs = 0L
     private var targetRms = 0f
     private var smoothRms = 0f
 
@@ -55,38 +53,6 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
         Color.parseColor("#8AB4F8")  // Sky Blue
     )
 
-    private val ticker = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 1000L
-        repeatCount = ValueAnimator.INFINITE
-        interpolator = LinearInterpolator()
-        addUpdateListener {
-            val now = SystemClock.uptimeMillis()
-            animTimeSec = (now % 100_000L) / 1000f
-            smoothRms += (targetRms - smoothRms) * 0.24f
-            // Gentle decay if RMS callbacks pause briefly
-            targetRms *= 0.94f
-
-            when (phase) {
-                Phase.OPENING -> {
-                    if (now - phaseStartMs >= OPEN_DURATION_MS) {
-                        phase = Phase.LISTENING
-                        phaseStartMs = now
-                    }
-                }
-                Phase.CLOSING -> {
-                    if (now - phaseStartMs >= CLOSE_DURATION_MS) {
-                        phase = Phase.IDLE
-                        visibility = GONE
-                        cancel()
-                        return@addUpdateListener
-                    }
-                }
-                else -> {}
-            }
-            invalidate()
-        }
-    }
-
     init {
         isClickable = false
         isFocusable = false
@@ -100,42 +66,62 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
             if (phase == Phase.OPENING || phase == Phase.LISTENING) return
             phase = Phase.OPENING
             phaseStartMs = now
-            targetRms = 0.2f
-            smoothRms = 0.1f
+            lastFrameMs = now
+            targetRms = 0.22f
+            smoothRms = 0.10f
             visibility = VISIBLE
             bringToFront()
-            if (!ticker.isStarted) ticker.start()
-            invalidate()
+            postInvalidateOnAnimation()
         } else {
             if (phase == Phase.IDLE || phase == Phase.CLOSING) return
             phase = Phase.CLOSING
             phaseStartMs = now
-            if (!ticker.isStarted) ticker.start()
-            invalidate()
+            lastFrameMs = now
+            postInvalidateOnAnimation()
         }
     }
 
     fun setRmsLevel(rmsdB: Float) {
         if (phase != Phase.OPENING && phase != Phase.LISTENING) return
-        // SpeechRecognizer rmsdB typically spans -2f..11f
         val norm = ((rmsdB + 1.5f) / 12.5f).coerceIn(0f, 1f)
-        if (norm > targetRms) {
-            targetRms = norm
-        } else {
-            targetRms = targetRms * 0.85f + norm * 0.15f
-        }
+        targetRms = if (norm > targetRms) norm else targetRms * 0.85f + norm * 0.15f
     }
 
     override fun onDraw(canvas: Canvas) {
         if (phase == Phase.IDLE || width <= 0 || height <= 0) return
+        val now = SystemClock.uptimeMillis()
+        val dtSec = ((now - lastFrameMs).coerceIn(1L, 64L)) / 1000f
+        lastFrameMs = now
+
+        val animTimeSec = (now % 100_000L) / 1000f
+        val smoothStep = (dtSec * 14f).coerceIn(0.05f, 0.45f)
+        smoothRms += (targetRms - smoothRms) * smoothStep
+        targetRms *= (1f - (dtSec * 2.8f).coerceIn(0.01f, 0.25f))
+
+        val elapsed = (now - phaseStartMs).coerceAtLeast(0L).toFloat()
+        when (phase) {
+            Phase.OPENING -> {
+                if (elapsed >= OPEN_DURATION_MS) {
+                    phase = Phase.LISTENING
+                    phaseStartMs = now
+                }
+            }
+            Phase.CLOSING -> {
+                if (elapsed >= CLOSE_DURATION_MS) {
+                    phase = Phase.IDLE
+                    visibility = GONE
+                    return
+                }
+            }
+            else -> {}
+        }
+
         val w = width.toFloat()
         val h = height.toFloat()
-        val now = SystemClock.uptimeMillis()
-        val elapsed = (now - phaseStartMs).coerceAtLeast(0L).toFloat()
 
         val masterAlpha: Float
         val spread: Float
-        val chromaMix: Float // 1f = 4-color Google bloom, 0f = calm icy-blue/lavender listening mist
+        val chromaMix: Float
 
         when (phase) {
             Phase.OPENING -> {
@@ -143,13 +129,11 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
                 val eased = easeOutCubic(p)
                 masterAlpha = eased
                 spread = 0.25f + 0.75f * eased
-                // Vibrant 4-color bloom during first 55%, then smoothly melts into icy blue/lavender
                 chromaMix = (1f - ((p - 0.35f) / 0.65f).coerceIn(0f, 1f))
             }
             Phase.LISTENING -> {
                 masterAlpha = 1f
                 spread = 1f
-                // Subtle hint of color when voice spikes loudly, calm icy-blue/lavender otherwise
                 chromaMix = (smoothRms * 0.22f).coerceIn(0f, 0.25f)
             }
             Phase.CLOSING -> {
@@ -157,22 +141,18 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
                 val fade = 1f - easeInOutQuad(p)
                 masterAlpha = fade
                 spread = 1f - 0.55f * p
-                // Brief subtle chromatic shimmer on close like original Rambler
                 chromaMix = (sin(p * Math.PI).toFloat() * 0.85f).coerceIn(0f, 1f)
             }
             Phase.IDLE -> return
         }
 
-        // Organic idle breath + live voice RMS expansion
         val breath = 0.12f + 0.08f * sin((animTimeSec * 2.4f).toDouble()).toFloat()
         val energy = (breath + smoothRms * 0.88f).coerceIn(0.08f, 1.15f)
 
-        // Anchor lobes along the bottom bar center (leaving space for crisp X and Tick buttons on far edges)
         val centerX = w * 0.5f
         val baseY = h * 0.94f
         val span = w * 0.34f * spread
 
-        // 4 overlapping soft radial aurora clouds
         val offsets = floatArrayOf(-0.92f, -0.32f, 0.32f, 0.92f)
         val speeds = floatArrayOf(1.15f, -1.45f, 1.30f, -1.05f)
         val phases = floatArrayOf(0.0f, 1.4f, 2.9f, 4.3f)
@@ -191,18 +171,13 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
             val peakAlpha = ((135f + 85f * energy) * masterAlpha).toInt().coerceIn(0, 220)
             val midAlpha = (peakAlpha * 0.48f).toInt().coerceIn(0, 255)
 
-            val cCenter = setAlpha(color, peakAlpha)
-            val cMid = setAlpha(color, midAlpha)
-            val cEdge = setAlpha(color, 0)
-
             canvas.save()
-            // Scale Y to turn circular RadialGradient into a wide, low, soft horizontal aurora plume
             val scaleY = (ry / rx).coerceIn(0.15f, 1.2f)
             canvas.translate(cx, cy)
             canvas.scale(1f, scaleY)
             paint.shader = RadialGradient(
                 0f, 0f, rx,
-                intArrayOf(cCenter, cMid, cEdge),
+                intArrayOf(setAlpha(color, peakAlpha), setAlpha(color, midAlpha), setAlpha(color, 0)),
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -210,7 +185,6 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
             canvas.restore()
         }
 
-        // Soft bright luminous core mist in the center bottom (signature Rambler highlight)
         val coreRx = (w * 0.26f + w * 0.08f * energy) * spread
         val coreRy = (12f * density + 12f * density * energy) * spread
         if (coreRx > 1f && coreRy > 1f) {
@@ -229,11 +203,15 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
             canvas.drawCircle(0f, 0f, coreRx, paint)
             canvas.restore()
         }
+
+        if (phase != Phase.IDLE) {
+            postInvalidateOnAnimation()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        ticker.cancel()
         phase = Phase.IDLE
+        visibility = GONE
         super.onDetachedFromWindow()
     }
 

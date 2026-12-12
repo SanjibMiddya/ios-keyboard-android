@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "تحسين الإملاء الصوتي بالذكاء الاصطناعي",
   "Remove filler words and fix grammar using Gemini": "إزالة كلمات الحشو وتصحيح القواعد باستخدام Gemini",
   "Auto-Capture Screenshots & Photos": "التقاط لقطات الشاشة والصور تلقائياً",
-  "Add recent screenshots and photos to clipboard": "إضافة لقطات الشاشة والصور الحديثة إلى الحافظة"
+  "Add recent screenshots and photos to clipboard": "إضافة لقطات الشاشة والصور الحديثة إلى الحافظة",
+  "Allow Photos for recent screenshots": "السماح بالصور للقطات الشاشة الحديثة"
 }

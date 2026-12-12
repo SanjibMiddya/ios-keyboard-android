@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "AI音声クリーンアップ",
   "Remove filler words and fix grammar using Gemini": "Geminiで言い淀みを除き文法を整えます",
   "Auto-Capture Screenshots & Photos": "スクリーンショットと写真を自動取得",
-  "Add recent screenshots and photos to clipboard": "最近のスクリーンショットや写真をクリップボードに追加"
+  "Add recent screenshots and photos to clipboard": "最近のスクリーンショットや写真をクリップボードに追加",
+  "Allow Photos for recent screenshots": "最近のスクリーンショットに写真を許可"
 }

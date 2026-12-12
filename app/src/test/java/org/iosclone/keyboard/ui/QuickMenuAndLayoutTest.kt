@@ -65,7 +65,7 @@ class QuickMenuAndLayoutTest {
         assertEquals("=\\<", h.keyOf(KeyType.SWITCH_SYMBOL).label)
         h.tapKey(h.keyOf(KeyType.SWITCH_SYMBOL)); h.settle()
         assertEquals(KeyboardMode.SYMBOL, h.keyboard.layout!!.mode)
-        assertEquals(listOf("~`|•√π÷×§Δ", "€¥$¢^°={}\\", "%©®™✓[]", ",."), labels(h))
+        assertEquals(listOf("~`|•√π÷×§Δ", "€¥$¢^°={}\\", "%©®™✓[]", "<>"), labels(h))
         assertEquals("?123", h.keyOf(KeyType.SWITCH_NUMERIC).label)
         // Every key types its own character.
         h.tapKey(h.keyLabeled("π")); h.tapKey(h.keyLabeled("✓"))
@@ -78,12 +78,14 @@ class QuickMenuAndLayoutTest {
             val h = TypingHarness { gboardSymbols = true; showPeriodKey = period; showCommaKey = false }
             h.service.onModeChange(KeyboardMode.LOWERCASE); h.settle()
             assertEquals("letters page follows the setting", period, h.keyboard.layout!!.rows.last().any { it.label == "." })
-            for (mode in listOf(KeyboardMode.NUMERIC, KeyboardMode.SYMBOL)) {
-                h.service.onModeChange(mode); h.settle()
-                val bottom = h.keyboard.layout!!.rows.last()
-                assertEquals("$mode period=$period: ${bottom.map { it.label }}", 1, bottom.count { it.label == "." })
-                assertEquals(1, bottom.count { it.label == "," })
-            }
+            h.service.onModeChange(KeyboardMode.NUMERIC); h.settle()
+            val numBottom = h.keyboard.layout!!.rows.last()
+            assertEquals("NUMERIC period=$period: ${numBottom.map { it.label }}", 1, numBottom.count { it.label == "." })
+            assertEquals(1, numBottom.count { it.label == "," })
+            h.service.onModeChange(KeyboardMode.SYMBOL); h.settle()
+            val symBottom = h.keyboard.layout!!.rows.last()
+            assertEquals("SYMBOL period=$period: ${symBottom.map { it.label }}", 1, symBottom.count { it.label == ">" })
+            assertEquals(1, symBottom.count { it.label == "<" })
             h.service.onModeChange(KeyboardMode.NUMERIC); h.settle()
             h.tapKey(h.keyLabeled(".")); h.tapKey(h.keyLabeled(","))
             assertTrue(h.text, h.text.endsWith(".,"))

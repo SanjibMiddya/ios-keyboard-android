@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "AI-röststädning",
   "Remove filler words and fix grammar using Gemini": "Ta bort utfyllnadsord och rätta grammatik med Gemini",
   "Auto-Capture Screenshots & Photos": "Hämta skärmbilder och foton automatiskt",
-  "Add recent screenshots and photos to clipboard": "Lägg till senaste skärmbilder och foton i urklipp"
+  "Add recent screenshots and photos to clipboard": "Lägg till senaste skärmbilder och foton i urklipp",
+  "Allow Photos for recent screenshots": "Tillåt Bilder för senaste skärmbilder"
 }

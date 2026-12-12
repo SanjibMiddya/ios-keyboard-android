@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "ШІ-очищення диктування",
   "Remove filler words and fix grammar using Gemini": "Видалення слів-паразитів і виправлення граматики через Gemini",
   "Auto-Capture Screenshots & Photos": "Автозахоплення знімків екрана й фото",
-  "Add recent screenshots and photos to clipboard": "Додавати останні знімки екрана й фото до буфера обміну"
+  "Add recent screenshots and photos to clipboard": "Додавати останні знімки екрана й фото до буфера обміну",
+  "Allow Photos for recent screenshots": "Дозволити Фото для останніх знімків"
 }

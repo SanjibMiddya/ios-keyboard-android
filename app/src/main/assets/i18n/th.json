@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "ปรับแต่งเสียงพูดด้วย AI",
   "Remove filler words and fix grammar using Gemini": "ลบคำฟุ่มเฟือยและแก้ไวยากรณ์ด้วย Gemini",
   "Auto-Capture Screenshots & Photos": "ดึงภาพหน้าจอและรูปภาพอัตโนมัติ",
-  "Add recent screenshots and photos to clipboard": "เพิ่มภาพหน้าจอและรูปภาพล่าสุดลงในคลิปบอร์ด"
+  "Add recent screenshots and photos to clipboard": "เพิ่มภาพหน้าจอและรูปภาพล่าสุดลงในคลิปบอร์ด",
+  "Allow Photos for recent screenshots": "อนุญาตรูปภาพสำหรับภาพหน้าจอล่าสุด"
 }

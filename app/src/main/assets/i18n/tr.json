@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "Yapay Zeka Ses Temizleme",
   "Remove filler words and fix grammar using Gemini": "Gemini ile dolgu kelimeleri kaldır ve dil bilgisini düzelt",
   "Auto-Capture Screenshots & Photos": "Ekran Görüntülerini ve Fotoğrafları Otomatik Yakala",
-  "Add recent screenshots and photos to clipboard": "Son ekran görüntülerini ve fotoğrafları panoya ekle"
+  "Add recent screenshots and photos to clipboard": "Son ekran görüntülerini ve fotoğrafları panoya ekle",
+  "Allow Photos for recent screenshots": "Son ekran görüntüleri için Fotoğraflara izin ver"
 }

@@ -758,5 +758,6 @@
   "AI Voice Cleanup": "Pulizia vocale IA",
   "Remove filler words and fix grammar using Gemini": "Rimuovi intercalari e correggi la grammatica con Gemini",
   "Auto-Capture Screenshots & Photos": "Acquisisci automaticamente screenshot e foto",
-  "Add recent screenshots and photos to clipboard": "Aggiungi screenshot e foto recenti agli appunti"
+  "Add recent screenshots and photos to clipboard": "Aggiungi screenshot e foto recenti agli appunti",
+  "Allow Photos for recent screenshots": "Consenti Foto per gli screenshot recenti"
 }
