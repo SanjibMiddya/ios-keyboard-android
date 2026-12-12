@@ -14,8 +14,8 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 
 /**
- * Google Rambler-style animated multi-color glowing border & bottom bar aura.
- * Visible only while voice dictation is active; zero cost and View.GONE when idle.
+ * Google Rambler-style animated multi-color glowing border & bottom aura.
+ * Active only while dictation is running; View.GONE when idle.
  */
 class RamblerGlowOverlayView @JvmOverloads constructor(
     context: Context,
@@ -51,23 +51,23 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
     private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 10f * density
-        alpha = 140
+        alpha = 155
         maskFilter = BlurMaskFilter(12f * density, BlurMaskFilter.Blur.NORMAL)
     }
 
     private val bottomBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        alpha = 115
+        alpha = 135
         maskFilter = BlurMaskFilter(18f * density, BlurMaskFilter.Blur.NORMAL)
     }
 
     private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 2800L
+        duration = 2600L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener { anim ->
             angle = anim.animatedValue as Float
-            smoothRms += (targetRms - smoothRms) * 0.2f
+            smoothRms += (targetRms - smoothRms) * 0.22f
             invalidate()
         }
     }
@@ -84,7 +84,9 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
         active = isActive
         if (isActive) {
             visibility = VISIBLE
+            bringToFront()
             if (!animator.isStarted) animator.start()
+            invalidate()
         } else {
             animator.cancel()
             targetRms = 0f
@@ -95,7 +97,6 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
 
     fun setRmsLevel(rmsdB: Float) {
         if (!active) return
-        // Normalize typical SpeechRecognizer rmsdB (-2..12) to 0..1
         targetRms = ((rmsdB + 2f) / 14f).coerceIn(0f, 1f)
     }
 
@@ -123,21 +124,20 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
         rect.set(pad, pad, width - pad, height - pad)
 
         outerGlowPaint.strokeWidth = (9f * density) * pulse
-        outerGlowPaint.alpha = (110 + (smoothRms * 95).toInt()).coerceIn(90, 220)
+        outerGlowPaint.alpha = (125 + (smoothRms * 95).toInt()).coerceIn(100, 225)
         canvas.drawRoundRect(rect, radius, radius, outerGlowPaint)
 
-        borderPaint.strokeWidth = (2.8f * density) * (0.9f + smoothRms * 0.4f)
+        borderPaint.strokeWidth = (3f * density) * (0.9f + smoothRms * 0.4f)
         canvas.drawRoundRect(rect, radius, radius, borderPaint)
 
-        // Soft bottom-bar Rambler aura
-        val barHeight = (14f * density) * pulse
+        val barHeight = (15f * density) * pulse
         bottomGlowRect.set(
-            width * 0.08f,
+            width * 0.06f,
             height - barHeight - (4f * density),
-            width * 0.92f,
+            width * 0.94f,
             height - (2f * density)
         )
-        bottomBarPaint.alpha = (90 + (smoothRms * 110).toInt()).coerceIn(80, 210)
+        bottomBarPaint.alpha = (110 + (smoothRms * 115).toInt()).coerceIn(95, 220)
         canvas.drawRoundRect(bottomGlowRect, barHeight, barHeight, bottomBarPaint)
     }
 

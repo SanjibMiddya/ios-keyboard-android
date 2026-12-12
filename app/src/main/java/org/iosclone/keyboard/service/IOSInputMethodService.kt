@@ -579,17 +579,24 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                 0,
                 Gravity.BOTTOM
             )
+            translationZ = 16f * density
+            elevation = 16f * density
         }
         frame.addView(ramblerGlowOverlay)
-        rootLayout?.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            ramblerGlowOverlay?.let { glow ->
-                if (glow.layoutParams.height != v.height) {
-                    glow.layoutParams = (glow.layoutParams as FrameLayout.LayoutParams).apply {
-                        height = v.height
-                    }
+        fun syncRamblerOverlayBounds() {
+            val v = rootLayout ?: return
+            val glow = ramblerGlowOverlay ?: return
+            val targetH = (v.height + (frame.height - v.bottom).coerceAtLeast(0)).coerceAtLeast(v.height)
+            if (targetH > 0 && (glow.layoutParams.height != targetH || glow.translationY != 0f)) {
+                glow.layoutParams = (glow.layoutParams as FrameLayout.LayoutParams).apply {
+                    height = targetH
                 }
+                glow.translationY = 0f
+                glow.requestLayout()
             }
         }
+        rootLayout?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncRamblerOverlayBounds() }
+        frame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncRamblerOverlayBounds() }
 
         keyPopupOverlayView = org.iosclone.keyboard.view.KeyPopupOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -990,9 +997,8 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         val isTermux = pkg.startsWith("com.termux")
 
         if (isTermux) {
-            clipboardHelper.copyToClipboardSilently(rawText, null)
-            if (ic.performContextMenuAction(android.R.id.paste)) return
-            // Terminals expect CR (\r) for line breaks in commitText streams.
+            // In Termux terminal sessions, performContextMenuAction(android.R.id.paste) often returns
+            // true without committing text; commit CR (\r) chunks directly into InputConnection.
             val termText = rawText.replace("\r\n", "\r").replace("\n", "\r")
             commitInChunks(ic, termText)
             return
@@ -3081,7 +3087,26 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun setDictationUi(active: Boolean) {
         if (!active) liveDictation.stop()
         keyboardView?.dictationActive = active
-        ramblerGlowOverlay?.setActive(active)
+        if (active) {
+            ramblerGlowOverlay?.let { glow ->
+                val v = rootLayout
+                val f = rootFrame
+                val targetH = if (v != null && f != null) {
+                    (v.height + (f.height - v.bottom).coerceAtLeast(0)).coerceAtLeast(v.height)
+                } else {
+                    v?.height ?: 0
+                }
+                if (targetH > 0 && glow.layoutParams.height != targetH) {
+                    glow.layoutParams = (glow.layoutParams as FrameLayout.LayoutParams).apply {
+                        height = targetH
+                    }
+                }
+                glow.bringToFront()
+                glow.setActive(true)
+            }
+        } else {
+            ramblerGlowOverlay?.setActive(false)
+        }
         suggestionStripView?.setDictationStatus(if (active) "Listening…" else null)
     }
 
