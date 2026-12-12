@@ -439,7 +439,16 @@ object KeyboardLayoutFactory {
     private fun createGboardSymbolRows(bottom: BottomRowSpec): List<List<KeyDefinition>> {
         val row3 = listOf(KeyDefinition(code = -2, label = "?123", keyType = KeyType.SWITCH_NUMERIC, weight = 1.4f)) +
             charRow("%©®™✓[]", accents = false) + KeyDefinition(code = -5, label = "⌫", keyType = KeyType.DELETE, weight = 1.4f)
-        val row4 = bottomRow(KeyDefinition(code = -1, label = "ABC", keyType = KeyType.SWITCH_ALPHA, weight = 1.35f), bottom.copy(comma = true, period = true, web = FIELD_TEXT))
+        val row4 = bottomRow(
+            KeyDefinition(code = -1, label = "ABC", keyType = KeyType.SWITCH_ALPHA, weight = 1.35f),
+            bottom.copy(comma = true, period = true, web = FIELD_TEXT)
+        ).map { k ->
+            when {
+                k.keyType == KeyType.CHARACTER && k.label == "," -> k.copy(code = '<'.code, label = "<", accents = emptyList())
+                k.keyType == KeyType.CHARACTER && k.label == "." -> k.copy(code = '>'.code, label = ">", accents = emptyList())
+                else -> k
+            }
+        }
         return listOf(charRow("~`|•√π÷×§Δ", accents = false), charRow("€¥\$¢^°={}\\", accents = false), row3, row4)
     }
 }

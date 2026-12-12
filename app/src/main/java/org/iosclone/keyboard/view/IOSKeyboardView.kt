@@ -644,22 +644,51 @@ class IOSKeyboardView @JvmOverloads constructor(
         dr.draw(canvas)
     }
 
+    private val ramblerGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
     private fun drawBar(canvas: Canvas, l: KeyboardLayout, d: Float) {
         val t = currentTheme
         // Icons shrink with a tighter bar (Space Below the Keys), never below 20 dp.
         val k = (l.barHeightDp / 46f).coerceIn(0.74f, 1f)
         if (!l.globeButtonBounds.isEmpty) {
             val b = l.globeButtonBounds
-            val icon = if (l.barLeftKey == KeyType.EMOJI) "ic_emoji" else "ic_globe"
-            val pressed = pressedKey === l.barLeftKeyDefinition
-            drawIcon(canvas, icon, b.centerX(), b.centerY(), 27f * d * k, if (pressed) t.textSecondary else t.bottomIcon)
+            if (dictationActive) {
+                // Rambler Cancel (X) circular button on the left
+                val r = 18.5f * d * k
+                discPaint.color = if (t.isDark) 0x55FFFFFF else 0x22000000
+                canvas.drawCircle(b.centerX(), b.centerY(), r, discPaint)
+                ramblerGlyphPaint.color = if (t.isDark) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
+                ramblerGlyphPaint.strokeWidth = 2.2f * d * k
+                val arm = 6.2f * d * k
+                val cx = b.centerX(); val cy = b.centerY()
+                canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, ramblerGlyphPaint)
+                canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, ramblerGlyphPaint)
+            } else {
+                val icon = if (l.barLeftKey == KeyType.EMOJI) "ic_emoji" else "ic_globe"
+                val pressed = pressedKey === l.barLeftKeyDefinition
+                drawIcon(canvas, icon, b.centerX(), b.centerY(), 27f * d * k, if (pressed) t.textSecondary else t.bottomIcon)
+            }
         }
         if (!l.dictationButtonBounds.isEmpty) {
             val b = l.dictationButtonBounds
             if (dictationActive) {
+                // Rambler Confirm (Tick) circular button on the right
+                val r = 18.5f * d * k
                 discPaint.color = t.dictationActiveFill
-                canvas.drawCircle(b.centerX(), b.centerY(), 19f * d * k, discPaint)
-                drawIcon(canvas, "ic_dictation", b.centerX(), b.centerY(), 24f * d * k, t.dictationActiveIcon)
+                canvas.drawCircle(b.centerX(), b.centerY(), r, discPaint)
+                ramblerGlyphPaint.color = t.dictationActiveIcon
+                ramblerGlyphPaint.strokeWidth = 2.4f * d * k
+                val cx = b.centerX(); val cy = b.centerY()
+                val p = android.graphics.Path().apply {
+                    moveTo(cx - 6.8f * d * k, cy + 0.4f * d * k)
+                    lineTo(cx - 1.6f * d * k, cy + 5.6f * d * k)
+                    lineTo(cx + 7.4f * d * k, cy - 5.2f * d * k)
+                }
+                canvas.drawPath(p, ramblerGlyphPaint)
             } else {
                 val pressed = pressedKey === l.dictationKeyDefinition
                 drawIcon(canvas, if (l.micIsTools) "ic_more_vert" else if (l.micIsTranslate) "ic_translate" else "ic_dictation", b.centerX(), b.centerY(), 26f * d * k, if (pressed) t.textSecondary else t.bottomIcon)

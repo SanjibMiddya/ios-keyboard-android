@@ -79,7 +79,9 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private var rootFrame: FrameLayout? = null
     private var rootLayout: LinearLayout? = null
     private var ramblerGlowOverlay: org.iosclone.keyboard.view.RamblerGlowOverlayView? = null
-    private var pendingMathResult: String? = null
+    private var pendingMathMatch: org.iosclone.keyboard.dictionary.InlineCalculator.CalcMatch? = null
+    private val dictationBuffer = StringBuilder()
+    private var lastDictationPartial: String = ""
     private var panelDrawable: LiquidGlassPanelDrawable? = null
     private var keyPopupOverlayView: org.iosclone.keyboard.view.KeyPopupOverlayView? = null
     private var suggestionStripView: SuggestionStripView? = null
@@ -232,24 +234,16 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             try { currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: "" } catch (_: Exception) { "" }
         }
         voiceDictationEngine.onTextRecognized = { text ->
-            val useAiCleanup = preferences.aiVoiceCleanupEnabled &&
-                preferences.aiProvider == "gemini" &&
-                preferences.geminiApiKey.isNotBlank() &&
-                text.trim().split(Regex("\\s+")).size >= 3
-            if (useAiCleanup) {
-                liveDictation.clearLive()
-                suggestionStripView?.setDictationStatus("Polishing…")
-                translateScope.launch {
-                    val cleaned = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.clean(
-                        apiKey = preferences.geminiApiKey,
-                        model = preferences.geminiModel,
-                        rawText = text
-                    )
-                    liveDictation.final(cleaned)
-                    updateNextWordPredictions()
-                    if (voiceDictationEngine.isDictationActive) {
-                        suggestionStripView?.setDictationStatus("Listening…")
+            if (voiceDictationEngine.isDictationActive) {
+                // Rambler-style buffering: accumulate spoken text while listening; commit on Tick (✓) or dismiss on Cross (✕).
+                val piece = text.trim()
+                if (piece.isNotEmpty()) {
+                    if (dictationBuffer.isNotEmpty() && !dictationBuffer.last().isWhitespace()) {
+                        dictationBuffer.append(' ')
                     }
+                    dictationBuffer.append(piece)
+                    lastDictationPartial = ""
+                    suggestionStripView?.setDictationStatus(dictationBuffer.toString())
                 }
             } else {
                 liveDictation.final(text)
@@ -281,9 +275,15 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             }
         }
         voiceDictationEngine.onPartialTextRecognized = { partial ->
-            suggestionStripView?.setDictationStatus(partial)
-            // iOS: the words appear in the field as they're spoken.
-            if (!wtDescribeActive && !emojiSearchActive) liveDictation.partial(partial)
+            lastDictationPartial = partial.trim()
+            val preview = buildString {
+                if (dictationBuffer.isNotEmpty()) {
+                    append(dictationBuffer)
+                    if (lastDictationPartial.isNotEmpty()) append(' ')
+                }
+                append(lastDictationPartial)
+            }.trim()
+            suggestionStripView?.setDictationStatus(preview.ifEmpty { "Listening…" })
         }
         voiceDictationEngine.onStatusChanged = { status ->
             if (voiceDictationEngine.isDictationActive) suggestionStripView?.setDictationStatus(status)
@@ -297,7 +297,16 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             setDictationUi(false)
             showStripMessage(message)
         }
-        voiceDictationEngine.onDictationStateChanged = { listening -> setDictationUi(listening) }
+        voiceDictationEngine.onDictationStateChanged = { listening ->
+            if (listening) {
+                setDictationUi(true)
+            } else {
+                if (dictationBuffer.isNotEmpty() || lastDictationPartial.isNotEmpty()) {
+                    commitDictationBuffer()
+                }
+                setDictationUi(false)
+            }
+        }
     }
 
     override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
@@ -576,29 +585,16 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         frame.addView(rootLayout)
 
         ramblerGlowOverlay = org.iosclone.keyboard.view.RamblerGlowOverlayView(this).apply {
+            // Soft bottom-bar Rambler aurora (only covers bottom bar + gentle upward plume, never borders whole keyboard).
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                0,
+                (88 * density).toInt(),
                 Gravity.BOTTOM
             )
             translationZ = 16f * density
             elevation = 16f * density
         }
         frame.addView(ramblerGlowOverlay)
-        fun syncRamblerOverlayBounds() {
-            val v = rootLayout ?: return
-            val glow = ramblerGlowOverlay ?: return
-            val targetH = (v.height + (frame.height - v.bottom).coerceAtLeast(0)).coerceAtLeast(v.height)
-            if (targetH > 0 && (glow.layoutParams.height != targetH || glow.translationY != 0f)) {
-                glow.layoutParams = (glow.layoutParams as FrameLayout.LayoutParams).apply {
-                    height = targetH
-                }
-                glow.translationY = 0f
-                glow.requestLayout()
-            }
-        }
-        rootLayout?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncRamblerOverlayBounds() }
-        frame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncRamblerOverlayBounds() }
 
         keyPopupOverlayView = org.iosclone.keyboard.view.KeyPopupOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -630,12 +626,21 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         suggestionStripView = SuggestionStripView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt())
             onCandidateSelected = { candidate ->
-                if (pendingMathResult != null && candidate == pendingMathResult) {
-                    pendingMathResult = null
-                    currentInputConnection?.commitText(candidate, 1)
+                val math = pendingMathMatch
+                if (math != null && candidate == math.answer) {
+                    pendingMathMatch = null
+                    val ic = currentInputConnection
+                    if (ic != null) {
+                        ic.beginBatchEdit()
+                        if (!math.hasTrailingEquals && math.expressionLength > 0) {
+                            ic.deleteSurroundingText(math.expressionLength, 0)
+                        }
+                        ic.commitText(math.answer, 1)
+                        ic.endBatchEdit()
+                    }
                     updateNextWordPredictions()
                 } else {
-                    pendingMathResult = null
+                    pendingMathMatch = null
                     commitCandidate(candidate)
                 }
             }
@@ -823,29 +828,59 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
+    private fun isGeminiOrChatField(info: EditorInfo): Boolean {
+        val pkg = info.packageName.orEmpty()
+        // Gemini runs inside both com.google.android.apps.bard and com.google.android.googlequicksearchbox.
+        if (pkg == "com.google.android.apps.bard") return true
+        if (pkg.startsWith("com.termux")) return true
+        val hint = info.hintText?.toString().orEmpty().lowercase()
+        val label = info.label?.toString().orEmpty().lowercase()
+        val combined = "$hint $label"
+        // Protect Gemini prompt inside Google App and all chat/message/reply/caption boxes.
+        if (pkg == "com.google.android.googlequicksearchbox") {
+            return true
+        }
+        val chatHints = listOf(
+            "message", "reply", "comment", "caption", "gemini",
+            "prompt", "chat", "type a", "write a", "compose", "note"
+        )
+        return chatHints.any { it in combined }
+    }
+
     private fun isSearchOrUrlInputField(): Boolean {
         val info = currentInputEditorInfo ?: return false
-        val pkg = info.packageName.orEmpty()
-        // Never auto-treat Gemini or chat-style apps as top search bars.
-        if (pkg == "com.google.android.apps.bard") return false
-        // True search and URL bars are single-line fields without NO_ENTER_ACTION.
+        if (isGeminiOrChatField(info)) return false
+
+        val hint = info.hintText?.toString().orEmpty().lowercase()
+        val label = info.label?.toString().orEmpty().lowercase()
+        val combined = "$hint $label"
+
+        // 1. Browser URL bars
+        val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
+        if (variation == android.text.InputType.TYPE_TEXT_VARIATION_URI) return true
+
+        // 2. Explicit Search bars (e.g. WhatsApp "Ask Meta AI or Search", Settings Search, Play Store Search)
+        if ("search" in combined || "find" in combined) return true
+
+        // 3. Single-line IME_ACTION_SEARCH inputs
         val isMultiLine = (info.inputType and (
             android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
         )) != 0
-        if (isMultiLine) return false
-        val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
-        if (variation == android.text.InputType.TYPE_TEXT_VARIATION_URI) return true
         val noEnterAction = (info.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
         val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
-        return !noEnterAction && action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        return !isMultiLine && !noEnterAction && action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
     }
 
     private fun shouldUseOverlayBlurInsets(): Boolean {
         if (!preferences.overlayBlurInsets) return false
-        val pkg = currentInputEditorInfo?.packageName
-        if (!pkg.isNullOrBlank() && pkg in preferences.overlayBlurAllowedPackages) return true
-        return isSearchOrUrlInputField()
+        val info = currentInputEditorInfo ?: return false
+        // Never allow Gemini or chat/message input boxes to get buried behind the keyboard,
+        // even if the app package is added to Blur-Enabled Apps.
+        if (isGeminiOrChatField(info)) return false
+        if (isSearchOrUrlInputField()) return true
+        val pkg = info.packageName
+        return !pkg.isNullOrBlank() && pkg in preferences.overlayBlurAllowedPackages
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -866,6 +901,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         if (org.iosclone.keyboard.i18n.I18n.current != builtLanguage && rootLayout != null) setInputView(onCreateInputView())
         super.onStartInputView(info, restarting)
         if (::clipboardHelper.isInitialized) clipboardHelper.refreshFromSystem()
+        rootLayout?.requestLayout()
         appearanceCache = null
         rootFrame?.post { updateBottomGap() }
 
@@ -1602,10 +1638,28 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         showPanel(picker)
     }
 
+    private fun requestMediaPermission() {
+        org.iosclone.keyboard.clipboard.MediaPermissionActivity.onPermissionResult = { granted ->
+            if (granted) {
+                clipboardHelper.refreshRecentMediaAsync {
+                    mainHandler.post { clipboardDrawerView?.refreshClips() }
+                }
+            }
+        }
+        val intent = Intent(this, org.iosclone.keyboard.clipboard.MediaPermissionActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
     private fun showClipboardDrawer() {
         val c = ensureClipboard()
+        c.onRequestMediaPermission = { requestMediaPermission() }
         c.refreshClips()
         showPanel(c)
+        clipboardHelper.refreshRecentMediaAsync {
+            mainHandler.post { c.refreshClips() }
+        }
     }
 
     /** iOS emoji search: search field + one row of results above the letter keyboard. */
@@ -1968,6 +2022,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     /** Globe tap: next keyboard in the user's list (iOS). With one keyboard, open the menu. */
     override fun onLanguageSwitch() {
+        if (voiceDictationEngine.isDictationActive) { cancelDictation(); return }
         if (isComposing()) resetComposition(commit = true)
         val langs = preferences.enabledLanguages
         if (langs.size <= 1) {
@@ -2534,12 +2589,12 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun tryShowInlineCalculator(): Boolean {
         val ic = currentInputConnection ?: return false
         val rawBefore = ic.getTextBeforeCursor(80, 0)?.toString().orEmpty()
-        val answer = org.iosclone.keyboard.dictionary.InlineCalculator.evaluateTrailingEquals(rawBefore)
-        if (answer != null) {
-            pendingMathResult = answer
+        val match = org.iosclone.keyboard.dictionary.InlineCalculator.evaluateLive(rawBefore)
+        if (match != null) {
+            pendingMathMatch = match
             suggestionStripView?.setSuggestions(
                 org.iosclone.keyboard.dictionary.AutocorrectResult(
-                    centerCandidate = answer,
+                    centerCandidate = match.answer,
                     leftCandidate = "",
                     rightCandidate = "",
                     isExactMatch = true,
@@ -2548,7 +2603,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             )
             return true
         }
-        pendingMathResult = null
+        pendingMathMatch = null
         return false
     }
 
@@ -3109,8 +3164,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun toggleDictation() {
         if (!preferences.dictationEnabled) return
         if (voiceDictationEngine.isDictationActive) {
-            voiceDictationEngine.stopListening()
-            setDictationUi(false)
+            confirmDictation()
         } else if (!voiceDictationEngine.hasAudioPermission()) {
             requestAudioPermission()
         } else {
@@ -3118,8 +3172,73 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
+    /** Tick (✓) tapped: commit spoken dictation buffer (with optional Gemini cleanup) & smoothly close Rambler glow. */
+    private fun confirmDictation() {
+        commitDictationBuffer()
+        if (voiceDictationEngine.isDictationActive) {
+            voiceDictationEngine.stopListening()
+        }
+        setDictationUi(false)
+    }
+
+    /** Cross (✕) tapped: discard all spoken dictation text & smoothly close Rambler glow. */
+    private fun cancelDictation() {
+        dictationBuffer.clear()
+        lastDictationPartial = ""
+        liveDictation.clearLive()
+        if (voiceDictationEngine.isDictationActive) {
+            voiceDictationEngine.stopListening()
+        }
+        setDictationUi(false)
+    }
+
+    private fun commitDictationBuffer() {
+        val raw = buildString {
+            if (dictationBuffer.isNotEmpty()) {
+                append(dictationBuffer)
+                if (lastDictationPartial.isNotEmpty()) append(' ')
+            }
+            append(lastDictationPartial)
+        }.trim()
+        dictationBuffer.clear()
+        lastDictationPartial = ""
+        if (raw.isEmpty()) return
+
+        val ic = currentInputConnection
+        val before = try { ic?.getTextBeforeCursor(8, 0)?.toString().orEmpty() } catch (_: Exception) { "" }
+        val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'“‘/") " " else ""
+
+        val useAiCleanup = preferences.aiVoiceCleanupEnabled &&
+            preferences.aiProvider == "gemini" &&
+            preferences.geminiApiKey.isNotBlank() &&
+            raw.split(Regex("\\s+")).size >= 3
+
+        if (useAiCleanup) {
+            suggestionStripView?.setDictationStatus("Polishing…")
+            translateScope.launch {
+                val cleaned = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.clean(
+                    apiKey = preferences.geminiApiKey,
+                    model = preferences.geminiModel,
+                    rawText = raw
+                ).trim()
+                val finalText = leadingSpace + cleaned.ifEmpty { raw }
+                liveDictation.final(finalText)
+                suggestionStripView?.setDictationStatus(null)
+                updateNextWordPredictions()
+            }
+        } else {
+            val formatted = if (preferences.dictationAutoPunctuation && (before.isBlank() || before.trimEnd().lastOrNull() in setOf('.', '!', '?', '\n'))) {
+                raw.replaceFirstChar { it.uppercaseChar() }
+            } else raw
+            liveDictation.final(leadingSpace + formatted)
+            updateNextWordPredictions()
+        }
+    }
+
     private fun startDictation() {
         showMainKeyboard()
+        dictationBuffer.clear()
+        lastDictationPartial = ""
         voiceDictationEngine.startListening(currentLanguage.localeCode.replace('_', '-'))
         if (voiceDictationEngine.isDictationActive) {
             setDictationUi(true)
@@ -3129,25 +3248,9 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun setDictationUi(active: Boolean) {
         if (!active) liveDictation.stop()
         keyboardView?.dictationActive = active
+        ramblerGlowOverlay?.setActive(active)
         if (active) {
-            ramblerGlowOverlay?.let { glow ->
-                val v = rootLayout
-                val f = rootFrame
-                val targetH = if (v != null && f != null) {
-                    (v.height + (f.height - v.bottom).coerceAtLeast(0)).coerceAtLeast(v.height)
-                } else {
-                    v?.height ?: 0
-                }
-                if (targetH > 0 && glow.layoutParams.height != targetH) {
-                    glow.layoutParams = (glow.layoutParams as FrameLayout.LayoutParams).apply {
-                        height = targetH
-                    }
-                }
-                glow.bringToFront()
-                glow.setActive(true)
-            }
-        } else {
-            ramblerGlowOverlay?.setActive(false)
+            ramblerGlowOverlay?.bringToFront()
         }
         suggestionStripView?.setDictationStatus(if (active) "Listening…" else null)
     }

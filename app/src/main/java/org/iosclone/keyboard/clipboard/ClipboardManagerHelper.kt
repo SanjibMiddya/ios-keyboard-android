@@ -54,13 +54,22 @@ class ClipboardManagerHelper(private val context: Context) {
         checkCurrentClip()
     }
 
-    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+    private val mediaHandler = Handler(Looper.getMainLooper())
+    private val processedMediaSigs = LinkedHashSet<String>()
+
+    private val mediaObserver = object : ContentObserver(mediaHandler) {
         override fun onChange(selfChange: Boolean) {
-            checkRecentMediaImages()
+            scheduleMediaScan()
         }
         override fun onChange(selfChange: Boolean, uri: Uri?) {
-            checkRecentMediaImages()
+            scheduleMediaScan()
         }
+    }
+
+    private fun scheduleMediaScan() {
+        checkRecentMediaImages(notifyQuickPaste = true)
+        // HyperOS/Android 13+ often fires onChange while IS_PENDING=1; retry once write completes.
+        mediaHandler.postDelayed({ checkRecentMediaImages(notifyQuickPaste = true) }, 1200L)
     }
 
     fun hasMediaImagesPermission(): Boolean {
@@ -113,16 +122,42 @@ class ClipboardManagerHelper(private val context: Context) {
         checkRecentMediaImages()
     }
 
-    private fun checkRecentMediaImages() {
-        if (!screenshotsEnabled() || !hasMediaImagesPermission()) return
+    fun refreshRecentMediaAsync(onDone: (() -> Unit)? = null) {
+        ensureMediaObserver()
+        checkRecentMediaImages(notifyQuickPaste = false, onDone = onDone)
+    }
+
+    private fun checkRecentMediaImages(notifyQuickPaste: Boolean = true, onDone: (() -> Unit)? = null) {
+        if (!screenshotsEnabled() || !hasMediaImagesPermission()) {
+            onDone?.invoke()
+            return
+        }
         mediaExecutor.execute {
             try {
-                val projection = arrayOf(
-                    MediaStore.Images.Media._ID,
-                    MediaStore.Images.Media.DATE_ADDED,
-                    MediaStore.Images.Media.MIME_TYPE
-                )
-                val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                val hasPendingCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                val projection = if (hasPendingCol) {
+                    arrayOf(
+                        MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DATE_ADDED,
+                        MediaStore.Images.Media.DATE_MODIFIED,
+                        MediaStore.Images.Media.MIME_TYPE,
+                        MediaStore.Images.Media.IS_PENDING
+                    )
+                } else {
+                    arrayOf(
+                        MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DATE_ADDED,
+                        MediaStore.Images.Media.DATE_MODIFIED,
+                        MediaStore.Images.Media.MIME_TYPE
+                    )
+                }
+                val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+                val now = System.currentTimeMillis()
+                // Import up to 5 recent screenshots/photos from the last 30 minutes into clipboard history;
+                // offer the newest one (< 2 min old) as quick-paste chip.
+                val historyWindowMs = 30 * 60_000L
+                val candidates = ArrayList<Triple<Uri, String, Pair<Long, String>>>()
+
                 context.contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     projection,
@@ -130,23 +165,56 @@ class ClipboardManagerHelper(private val context: Context) {
                     null,
                     sortOrder
                 )?.use { cursor ->
-                    if (!cursor.moveToFirst()) return@use
-                    val id = cursor.getLong(0)
-                    val dateAddedSec = cursor.getLong(1)
-                    val mime = cursor.getString(2)?.takeIf { it.startsWith("image/") } ?: "image/png"
-                    val addedMs = dateAddedSec * 1000L
-                    val age = System.currentTimeMillis() - addedMs
-                    if (age !in -15_000L..OFFER_FOR_MS) return@use
+                    var checked = 0
+                    while (cursor.moveToNext() && checked < 8) {
+                        checked++
+                        if (hasPendingCol && cursor.getInt(4) != 0) continue
+                        val id = cursor.getLong(0)
+                        val addedSec = cursor.getLong(1)
+                        val modSec = cursor.getLong(2)
+                        val tsMs = maxOf(addedSec, modSec) * 1000L
+                        val age = now - tsMs
+                        if (age > historyWindowMs || age < -60_000L) continue
 
-                    val mediaSig = "M:$id:$dateAddedSec"
-                    if (mediaSig == lastProcessedMediaSig) return@use
-                    lastProcessedMediaSig = mediaSig
+                        val mediaSig = "M:$id:$modSec"
+                        synchronized(processedMediaSigs) {
+                            if (mediaSig in processedMediaSigs) continue
+                        }
+                        val mime = cursor.getString(3)?.takeIf { it.startsWith("image/") } ?: "image/png"
+                        val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                        candidates.add(Triple(contentUri, mime, tsMs to mediaSig))
+                        if (candidates.size >= 5) break
+                    }
+                }
 
-                    val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    handleImageClip(contentUri, mime, null, addedMs, true)
+                // Process oldest first so the newest image lands at the very top of clipboard history
+                for ((idx, item) in candidates.reversed().withIndex()) {
+                    val (contentUri, mime, meta) = item
+                    val (tsMs, mediaSig) = meta
+                    val isNewest = (idx == candidates.size - 1)
+                    val isFresh = notifyQuickPaste && isNewest && ((now - tsMs) in -15_000L..OFFER_FOR_MS)
+                    val savedFile = cacheImageFromUri(contentUri, mime) ?: continue
+                    synchronized(processedMediaSigs) {
+                        processedMediaSigs.add(mediaSig)
+                        if (processedMediaSigs.size > 100) {
+                            processedMediaSigs.iterator().let { it.next(); it.remove() }
+                        }
+                    }
+                    val id = if (historyEnabled()) db.addImageClip(savedFile.absolutePath, mime) else -1L
+                    val entry = ClipboardEntry(
+                        id = id,
+                        text = "Image",
+                        timestamp = tsMs,
+                        isPinned = false,
+                        imagePath = savedFile.absolutePath,
+                        mimeType = mime
+                    )
+                    if (isFresh) onNewImageClipAvailable?.invoke(entry)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed scanning recent screenshots/photos", e)
+            } finally {
+                onDone?.invoke()
             }
         }
     }

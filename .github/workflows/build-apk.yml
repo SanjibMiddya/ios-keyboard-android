@@ -86,7 +86,7 @@ jobs:
           VERSION="${{ steps.ver.outputs.version }}"
           if [ "$IS_RELEASE" != "true" ]; then VERSION="$VERSION-$(git rev-parse --short HEAD)"; fi
           # One APK per phone type: arm64 (almost every phone) and armv7 (older 32-bit phones).
-          for abi in arm64-v8a:arm64 armeabi-v7a:armv7; do
+          for abi in arm64-v8a:arm64; do
             src="${abi%%:*}"; tag="${abi##*:}"
             mv "app/build/outputs/apk/release/app-${src}-release.apk" "app/build/outputs/apk/release/iOSKeyboard-${VERSION}-${tag}.apk"
           done

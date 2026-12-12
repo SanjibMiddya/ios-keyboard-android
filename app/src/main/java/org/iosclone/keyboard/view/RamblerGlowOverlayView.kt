@@ -4,22 +4,23 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.graphics.SweepGradient
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.LinearInterpolator
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * 100% GPU hardware-accelerated Google Rambler-style animated glowing border & bottom bar aura.
- * Uses multi-pass layered strokes and alpha-feathered bands (no software layer / BlurMaskFilter)
- * so it renders reliably on Android 14/15/16 & HyperOS translucent IME windows.
- * Visible ONLY while voice dictation is active; View.GONE with zero cost when idle.
+ * Authentic Google Rambler-style bottom-bar aurora effect:
+ *  - Opening (0..650ms): 4-color Google aurora (Blue, Red, Yellow, Green) blooms softly outward from center.
+ *  - Listening: Crossfades smoothly into a dreamy icy-blue / periwinkle / soft lavender mist that drifts
+ *    organically and swells/brightens smoothly in sync with live microphone RMS levels.
+ *  - Closing (0..420ms): Brief soft chromatic shimmer that contracts and fades out smoothly to GONE.
+ * 100% GPU hardware-accelerated using feathered RadialGradient lobes (zero hard borders).
  */
 class RamblerGlowOverlayView @JvmOverloads constructor(
     context: Context,
@@ -27,45 +28,61 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
+    private enum class Phase { IDLE, OPENING, LISTENING, CLOSING }
+
     private val density = resources.displayMetrics.density
-    private val rect = RectF()
-    private val bandRect = RectF()
-    private val shaderMatrix = Matrix()
-    private val bottomMatrix = Matrix()
-    private var sweepGradient: SweepGradient? = null
-    private var bottomGradient: LinearGradient? = null
-
-    private var angle = 0f
-    private var targetRms = 0f
-    private var smoothRms = 0f
-    private var active = false
-
-    private val colors = intArrayOf(
-        Color.parseColor("#4285F4"), // Google Blue
-        Color.parseColor("#9B72CB"), // Gemini Purple
-        Color.parseColor("#D96570"), // Coral Pink
-        Color.parseColor("#F4B400"), // Warm Yellow
-        Color.parseColor("#34A853"), // Green
-        Color.parseColor("#4285F4")  // Wrap to Blue
-    )
-
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
-    private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 2400L
+    private var phase = Phase.IDLE
+    private var phaseStartMs = 0L
+    private var animTimeSec = 0f
+    private var targetRms = 0f
+    private var smoothRms = 0f
+
+    private val googleColors = intArrayOf(
+        Color.parseColor("#4285F4"), // Blue
+        Color.parseColor("#EA4335"), // Red / Coral
+        Color.parseColor("#FBBC04"), // Yellow
+        Color.parseColor("#34A853")  // Green
+    )
+
+    private val listenColors = intArrayOf(
+        Color.parseColor("#7CACF8"), // Icy Google Blue
+        Color.parseColor("#A8B4FF"), // Periwinkle
+        Color.parseColor("#C5B4FF"), // Soft Lavender
+        Color.parseColor("#8AB4F8")  // Sky Blue
+    )
+
+    private val ticker = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 1000L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
-        addUpdateListener { anim ->
-            angle = anim.animatedValue as Float
-            smoothRms += (targetRms - smoothRms) * 0.22f
+        addUpdateListener {
+            val now = SystemClock.uptimeMillis()
+            animTimeSec = (now % 100_000L) / 1000f
+            smoothRms += (targetRms - smoothRms) * 0.24f
+            // Gentle decay if RMS callbacks pause briefly
+            targetRms *= 0.94f
+
+            when (phase) {
+                Phase.OPENING -> {
+                    if (now - phaseStartMs >= OPEN_DURATION_MS) {
+                        phase = Phase.LISTENING
+                        phaseStartMs = now
+                    }
+                }
+                Phase.CLOSING -> {
+                    if (now - phaseStartMs >= CLOSE_DURATION_MS) {
+                        phase = Phase.IDLE
+                        visibility = GONE
+                        cancel()
+                        return@addUpdateListener
+                    }
+                }
+                else -> {}
+            }
             invalidate()
         }
     }
@@ -78,100 +95,171 @@ class RamblerGlowOverlayView @JvmOverloads constructor(
     }
 
     fun setActive(isActive: Boolean) {
-        if (active == isActive) {
-            if (isActive && !animator.isStarted) animator.start()
-            return
-        }
-        active = isActive
+        val now = SystemClock.uptimeMillis()
         if (isActive) {
+            if (phase == Phase.OPENING || phase == Phase.LISTENING) return
+            phase = Phase.OPENING
+            phaseStartMs = now
+            targetRms = 0.2f
+            smoothRms = 0.1f
             visibility = VISIBLE
             bringToFront()
-            if (!animator.isStarted) animator.start()
+            if (!ticker.isStarted) ticker.start()
             invalidate()
         } else {
-            animator.cancel()
-            targetRms = 0f
-            smoothRms = 0f
-            visibility = GONE
+            if (phase == Phase.IDLE || phase == Phase.CLOSING) return
+            phase = Phase.CLOSING
+            phaseStartMs = now
+            if (!ticker.isStarted) ticker.start()
+            invalidate()
         }
     }
 
     fun setRmsLevel(rmsdB: Float) {
-        if (!active) return
-        targetRms = ((rmsdB + 2f) / 14f).coerceIn(0f, 1f)
-    }
-
-    private fun ensureShaders(w: Int, h: Int) {
-        if (w <= 0 || h <= 0) return
-        sweepGradient = SweepGradient(w / 2f, h / 2f, colors, null)
-        bottomGradient = LinearGradient(
-            0f, 0f, w.toFloat(), 0f,
-            colors, null, Shader.TileMode.MIRROR
-        )
-        strokePaint.shader = sweepGradient
-        fillPaint.shader = bottomGradient
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        ensureShaders(w, h)
+        if (phase != Phase.OPENING && phase != Phase.LISTENING) return
+        // SpeechRecognizer rmsdB typically spans -2f..11f
+        val norm = ((rmsdB + 1.5f) / 12.5f).coerceIn(0f, 1f)
+        if (norm > targetRms) {
+            targetRms = norm
+        } else {
+            targetRms = targetRms * 0.85f + norm * 0.15f
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!active || width <= 0 || height <= 0) return
-        if (sweepGradient == null || bottomGradient == null) {
-            ensureShaders(width, height)
+        if (phase == Phase.IDLE || width <= 0 || height <= 0) return
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val now = SystemClock.uptimeMillis()
+        val elapsed = (now - phaseStartMs).coerceAtLeast(0L).toFloat()
+
+        val masterAlpha: Float
+        val spread: Float
+        val chromaMix: Float // 1f = 4-color Google bloom, 0f = calm icy-blue/lavender listening mist
+
+        when (phase) {
+            Phase.OPENING -> {
+                val p = (elapsed / OPEN_DURATION_MS).coerceIn(0f, 1f)
+                val eased = easeOutCubic(p)
+                masterAlpha = eased
+                spread = 0.25f + 0.75f * eased
+                // Vibrant 4-color bloom during first 55%, then smoothly melts into icy blue/lavender
+                chromaMix = (1f - ((p - 0.35f) / 0.65f).coerceIn(0f, 1f))
+            }
+            Phase.LISTENING -> {
+                masterAlpha = 1f
+                spread = 1f
+                // Subtle hint of color when voice spikes loudly, calm icy-blue/lavender otherwise
+                chromaMix = (smoothRms * 0.22f).coerceIn(0f, 0.25f)
+            }
+            Phase.CLOSING -> {
+                val p = (elapsed / CLOSE_DURATION_MS).coerceIn(0f, 1f)
+                val fade = 1f - easeInOutQuad(p)
+                masterAlpha = fade
+                spread = 1f - 0.55f * p
+                // Brief subtle chromatic shimmer on close like original Rambler
+                chromaMix = (sin(p * Math.PI).toFloat() * 0.85f).coerceIn(0f, 1f)
+            }
+            Phase.IDLE -> return
         }
-        val sweep = sweepGradient ?: return
-        val bottom = bottomGradient ?: return
 
-        shaderMatrix.reset()
-        shaderMatrix.setRotate(angle, width / 2f, height / 2f)
-        sweep.setLocalMatrix(shaderMatrix)
+        // Organic idle breath + live voice RMS expansion
+        val breath = 0.12f + 0.08f * sin((animTimeSec * 2.4f).toDouble()).toFloat()
+        val energy = (breath + smoothRms * 0.88f).coerceIn(0.08f, 1.15f)
 
-        val shiftX = (angle / 360f) * width * 2f
-        bottomMatrix.reset()
-        bottomMatrix.setTranslate(shiftX, 0f)
-        bottom.setLocalMatrix(bottomMatrix)
+        // Anchor lobes along the bottom bar center (leaving space for crisp X and Tick buttons on far edges)
+        val centerX = w * 0.5f
+        val baseY = h * 0.94f
+        val span = w * 0.34f * spread
 
-        // Smooth ambient breathing + live voice RMS pulse
-        val breathe = 0.25f + 0.15f * sin(Math.toRadians((angle * 2f).toDouble())).toFloat()
-        val energy = (breathe + smoothRms * 0.75f).coerceIn(0.15f, 1.15f)
+        // 4 overlapping soft radial aurora clouds
+        val offsets = floatArrayOf(-0.92f, -0.32f, 0.32f, 0.92f)
+        val speeds = floatArrayOf(1.15f, -1.45f, 1.30f, -1.05f)
+        val phases = floatArrayOf(0.0f, 1.4f, 2.9f, 4.3f)
 
-        val radius = 22f * density
+        for (i in 0 until 4) {
+            val driftX = sin((animTimeSec * speeds[i] + phases[i]).toDouble()).toFloat() * (14f * density)
+            val driftY = cos((animTimeSec * (speeds[i] * 0.8f) + phases[i]).toDouble()).toFloat() * (4f * density)
+            val cx = centerX + offsets[i] * span + driftX
+            val cy = baseY + driftY
 
-        // 1. Layered GPU-accelerated glowing border around keyboard
-        val glowWidths = floatArrayOf(18f, 12f, 7f, 3.2f)
-        val glowAlphas = intArrayOf(34, 62, 110, 235)
-        for (i in glowWidths.indices) {
-            val sw = glowWidths[i] * density * (0.85f + energy * 0.35f)
-            val inset = (sw / 2f).coerceAtLeast(2f * density)
-            rect.set(inset, inset, width - inset, height - inset)
-            strokePaint.strokeWidth = sw
-            strokePaint.alpha = (glowAlphas[i] * (0.75f + energy * 0.3f)).toInt().coerceIn(18, 255)
-            canvas.drawRoundRect(rect, radius, radius, strokePaint)
-        }
+            val rx = (w * 0.24f + w * 0.08f * energy) * (0.7f + 0.3f * spread)
+            val ry = (26f * density + 30f * density * energy) * (0.65f + 0.35f * spread)
+            if (rx <= 1f || ry <= 1f) continue
 
-        // 2. Vivid Rambler bottom-bar aura (feathered multi-band glow at bottom edge)
-        val baseGlowH = (44f * density) * (0.8f + energy * 0.45f)
-        val bandFractions = floatArrayOf(1.0f, 0.72f, 0.48f, 0.28f, 0.14f)
-        val bandAlphas = intArrayOf(24, 42, 68, 105, 165)
-        for (i in bandFractions.indices) {
-            val bh = baseGlowH * bandFractions[i]
-            val horizPad = width * (0.01f + i * 0.012f)
-            bandRect.set(
-                horizPad,
-                height - bh,
-                width - horizPad,
-                height.toFloat()
+            val color = blendColor(listenColors[i], googleColors[i], chromaMix)
+            val peakAlpha = ((135f + 85f * energy) * masterAlpha).toInt().coerceIn(0, 220)
+            val midAlpha = (peakAlpha * 0.48f).toInt().coerceIn(0, 255)
+
+            val cCenter = setAlpha(color, peakAlpha)
+            val cMid = setAlpha(color, midAlpha)
+            val cEdge = setAlpha(color, 0)
+
+            canvas.save()
+            // Scale Y to turn circular RadialGradient into a wide, low, soft horizontal aurora plume
+            val scaleY = (ry / rx).coerceIn(0.15f, 1.2f)
+            canvas.translate(cx, cy)
+            canvas.scale(1f, scaleY)
+            paint.shader = RadialGradient(
+                0f, 0f, rx,
+                intArrayOf(cCenter, cMid, cEdge),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
             )
-            fillPaint.alpha = (bandAlphas[i] * (0.8f + energy * 0.35f)).toInt().coerceIn(14, 230)
-            canvas.drawRoundRect(bandRect, bh * 0.6f, bh * 0.6f, fillPaint)
+            canvas.drawCircle(0f, 0f, rx, paint)
+            canvas.restore()
+        }
+
+        // Soft bright luminous core mist in the center bottom (signature Rambler highlight)
+        val coreRx = (w * 0.26f + w * 0.08f * energy) * spread
+        val coreRy = (12f * density + 12f * density * energy) * spread
+        if (coreRx > 1f && coreRy > 1f) {
+            val coreColor = blendColor(Color.parseColor("#E8F0FE"), Color.WHITE, 0.45f)
+            val coreAlpha = ((95f + 90f * energy) * masterAlpha).toInt().coerceIn(0, 195)
+            canvas.save()
+            val scaleY = (coreRy / coreRx).coerceIn(0.1f, 1f)
+            canvas.translate(centerX, h * 0.96f)
+            canvas.scale(1f, scaleY)
+            paint.shader = RadialGradient(
+                0f, 0f, coreRx,
+                intArrayOf(setAlpha(coreColor, coreAlpha), setAlpha(coreColor, coreAlpha / 3), setAlpha(coreColor, 0)),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(0f, 0f, coreRx, paint)
+            canvas.restore()
         }
     }
 
     override fun onDetachedFromWindow() {
-        animator.cancel()
+        ticker.cancel()
+        phase = Phase.IDLE
         super.onDetachedFromWindow()
+    }
+
+    private fun easeOutCubic(t: Float): Float {
+        val inv = 1f - t
+        return 1f - inv * inv * inv
+    }
+
+    private fun easeInOutQuad(t: Float): Float =
+        if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f).let { it * it } / 2f
+
+    private fun setAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun blendColor(c1: Int, c2: Int, ratio: Float): Int {
+        val r = ratio.coerceIn(0f, 1f)
+        val inv = 1f - r
+        return Color.rgb(
+            (Color.red(c1) * inv + Color.red(c2) * r).toInt(),
+            (Color.green(c1) * inv + Color.green(c2) * r).toInt(),
+            (Color.blue(c1) * inv + Color.blue(c2) * r).toInt()
+        )
+    }
+
+    companion object {
+        private const val OPEN_DURATION_MS = 650L
+        private const val CLOSE_DURATION_MS = 420L
     }
 }

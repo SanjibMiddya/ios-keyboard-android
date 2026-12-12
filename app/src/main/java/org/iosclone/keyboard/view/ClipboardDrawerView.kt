@@ -126,11 +126,40 @@ class ClipboardDrawerView @JvmOverloads constructor(
             .show(this, (width - ui.dp(230f)).toFloat(), (loc[1] - mine[1] + header.height + ui.dp(140f)).toFloat(), widthDp = 220)
     }
 
+    var onRequestMediaPermission: (() -> Unit)? = null
+
     fun refreshClips() {
         val clips = helper?.getRecentClips().orEmpty()
         buildHeader(clips.any { !it.isPinned })
         list.removeAllViews()
         empty.removeAllViews()
+        val needsMediaPerm = helper != null && helper!!.screenshotsEnabled() && !helper!!.hasMediaImagesPermission()
+        if (needsMediaPerm && onRequestMediaPermission != null) {
+            val banner = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(ui.dp(12f), ui.dp(8f), ui.dp(10f), ui.dp(8f))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(if (theme.isDark) 0x26FFFFFF else 0x12000000)
+                    cornerRadius = ui.dp(12f).toFloat()
+                }
+                isLongClickable = false
+            }
+            val label = ui.text("Allow Photos for recent screenshots", 13f).apply {
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val allowBtn = ui.text("Allow", 13f, bold = true).apply {
+                setTextColor(theme.accentBlue)
+                setPadding(ui.dp(10f), ui.dp(4f), ui.dp(6f), ui.dp(4f))
+                isLongClickable = false
+                setOnClickListener { onRequestMediaPermission?.invoke() }
+            }
+            banner.addView(label)
+            banner.addView(allowBtn)
+            list.addView(banner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = ui.dp(8f)
+            })
+        }
         if (clips.isEmpty()) {
             scroll.visibility = View.GONE
             empty.visibility = View.VISIBLE

@@ -115,6 +115,12 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false" />
 
+        <!-- Transparent Activity for Media/Screenshots Permission Request -->
+        <activity
+            android:name=".clipboard.MediaPermissionActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
+
         <!-- In-app updater: install results + periodic background check -->
         <receiver
             android:name=".settings.UpdateInstallReceiver"

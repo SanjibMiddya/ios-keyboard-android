@@ -5,11 +5,20 @@ import java.math.RoundingMode
 import kotlin.math.pow
 
 /**
- * iOS 18-style inline calculator for the prediction bar.
- * When the text before the cursor ends with an arithmetic expression followed by '=',
- * evaluates it safely and returns a clean formatted answer string (or null if invalid).
+ * Live inline calculator for the prediction bar (no '=' required, '=' also supported).
+ * Examples:
+ *  - "2+2"        -> answer "4" (replaces 3 chars on tap)
+ *  - "2+2+2"      -> answer "6" (replaces 5 chars on tap)
+ *  - "water2+2"   -> answer "4" (ignores attached text, replaces trailing 3 chars on tap)
+ *  - "250*12="    -> answer "3000" (appends after '=' on tap)
  */
 object InlineCalculator {
+
+    data class CalcMatch(
+        val expressionLength: Int,
+        val answer: String,
+        val hasTrailingEquals: Boolean
+    )
 
     private val ALLOWED_CHARS = setOf(
         '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
@@ -17,36 +26,37 @@ object InlineCalculator {
     )
     private val OPERATOR_CHARS = setOf('+', '-', '*', '/', '×', '÷', '^', '%')
 
-    /**
-     * Inspects [textBeforeCursor]. If it ends with `=` preceded by a valid arithmetic expression
-     * containing at least one operator (e.g. "250*12=", "Total: (120+80)/4="), returns the
-     * formatted result (e.g. "3000", "50"). Otherwise returns null.
-     */
-    fun evaluateTrailingEquals(textBeforeCursor: String): String? {
-        if (!textBeforeCursor.endsWith("=")) return null
-        val beforeEq = textBeforeCursor.dropLast(1)
-        if (beforeEq.isEmpty()) return null
+    fun evaluateLive(textBeforeCursor: String): CalcMatch? {
+        if (textBeforeCursor.isEmpty() || textBeforeCursor.last().isWhitespace()) return null
+        val hasEquals = textBeforeCursor.endsWith("=")
+        val work = if (hasEquals) textBeforeCursor.dropLast(1) else textBeforeCursor
+        if (work.isEmpty()) return null
 
-        // Walk backwards from '=' collecting valid math expression characters.
-        var start = beforeEq.length
-        while (start > 0 && beforeEq[start - 1] in ALLOWED_CHARS) {
+        // Walk backward from the end collecting valid math tokens (automatically stops at letters like "water2+2").
+        var start = work.length
+        while (start > 0 && work[start - 1] in ALLOWED_CHARS) {
             start--
         }
-        var expr = beforeEq.substring(start).trim()
-        // Strip leading stray punctuation or unbalanced spaces/commas.
-        while (expr.isNotEmpty() && expr[0] == ',') {
-            expr = expr.substring(1).trim()
+        val rawSlice = work.substring(start)
+        var lead = 0
+        while (lead < rawSlice.length && (rawSlice[lead] == ' ' || rawSlice[lead] == ',' || rawSlice[lead] == ')')) {
+            lead++
         }
-        if (expr.isEmpty()) return null
-        // Must contain at least one digit and at least one operator (ignore plain "5=").
+        val expr = rawSlice.substring(lead)
+        if (expr.isEmpty() || expr.last().isWhitespace()) return null
         if (!expr.any { it.isDigit() }) return null
-        // Check for an operator other than a single leading minus sign like "-5=".
+
         val withoutLeadingSign = expr.dropWhile { it == '+' || it == '-' || it.isWhitespace() }
         if (!withoutLeadingSign.any { it in OPERATOR_CHARS }) return null
 
         val value = Parser(expr).parse() ?: return null
         if (!value.isFinite()) return null
-        return formatResult(value)
+        val formatted = formatResult(value) ?: return null
+        return CalcMatch(
+            expressionLength = expr.length,
+            answer = formatted,
+            hasTrailingEquals = hasEquals
+        )
     }
 
     private fun formatResult(value: Double): String? {
