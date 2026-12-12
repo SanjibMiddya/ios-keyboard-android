@@ -1,14 +1,17 @@
 package org.iosclone.keyboard.view
 
 import org.iosclone.keyboard.i18n.tr
-
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -16,15 +19,16 @@ import android.widget.ScrollView
 import org.iosclone.keyboard.clipboard.ClipboardEntry
 import org.iosclone.keyboard.clipboard.ClipboardManagerHelper
 import org.iosclone.keyboard.theme.ThemeColors
+import java.io.File
 
 /** What a clip looks like, for its leading icon. */
 enum class ClipKind(val icon: String, val tint: Int, val tint2: Int, val label: String) {
-    // Graphite glass badges in a few shades (the icon tells the kinds apart).
     LINK("ic_link", 0xFF2C2C2E.toInt(), 0xFF636366.toInt(), "Link"),
     EMAIL("ic_mail", 0xFF3A3A3C.toInt(), 0xFF7C7C80.toInt(), "Email"),
     CODE("ic_number", 0xFF48484A.toInt(), 0xFF8E8E93.toInt(), "Code"),
     PHONE("ic_number", 0xFF3A3A3C.toInt(), 0xFF7C7C80.toInt(), "Phone"),
     NUMBER("ic_number", 0xFF48484A.toInt(), 0xFF8E8E93.toInt(), "Number"),
+    IMAGE("ic_text_doc", 0xFF0A84FF.toInt(), 0xFF5AC8FA.toInt(), "Image"),
     TEXT("ic_text_doc", 0xFF8E8E93.toInt(), 0xFFAEAEB2.toInt(), "Text");
 
     companion object {
@@ -35,7 +39,7 @@ enum class ClipKind(val icon: String, val tint: Int, val tint2: Int, val label: 
         private val phone = Regex("""^\+?[\d\s().\-]{7,}$""")
 
         fun of(text: String): ClipKind {
-            if (text.length > 2000) return TEXT // long copies are never a link / code / number
+            if (text.length > 2000) return TEXT
             val t = text.trim()
             return when {
                 url.matches(t) -> LINK
@@ -47,7 +51,6 @@ enum class ClipKind(val icon: String, val tint: Int, val tint2: Int, val label: 
             }
         }
 
-        /** "https://www.github.com/user/repo" → ("github.com", "/user/repo"). */
         fun splitLink(t: String): Pair<String, String> {
             val noScheme = t.trim().replace(Regex("^(?i)https?://"), "").removePrefix("www.")
             val slash = noScheme.indexOf('/')
@@ -56,12 +59,6 @@ enum class ClipKind(val icon: String, val tint: Int, val tint2: Int, val label: 
     }
 }
 
-/**
- * Clipboard history page shown in place of the keys. Styled like an iOS inset-grouped
- * list sitting on the Liquid Glass panel: a title bar with round glass buttons, Pinned
- * and Recent sections, typed icons (link / email / number / text) and relative times.
- * Tap a clip to paste it; hold for Pin / Copy / Delete.
- */
 class ClipboardDrawerView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -69,6 +66,7 @@ class ClipboardDrawerView @JvmOverloads constructor(
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
     var onClipSelected: ((String) -> Unit)? = null
+    var onEntrySelected: ((ClipboardEntry) -> Unit)? = null
     var onCloseRequested: (() -> Unit)? = null
     var historyEnabled: Boolean = true
 
@@ -143,7 +141,7 @@ class ClipboardDrawerView @JvmOverloads constructor(
                 gravity = Gravity.CENTER; letterSpacing = -0.01f
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             empty.addView(ui.text(
-                if (historyEnabled) tr("Copy text in any app and it’s here, ready to paste.") else tr("Turn it on in Keyboard Settings › Clipboard."),
+                if (historyEnabled) tr("Copy text or images in any app and they’re here, ready to paste.") else tr("Turn it on in Keyboard Settings › Clipboard."),
                 14f, theme.textSecondary
             ).apply { gravity = Gravity.CENTER; setPadding(ui.dp(36f), ui.dp(5f), ui.dp(36f), 0) },
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -165,7 +163,6 @@ class ClipboardDrawerView @JvmOverloads constructor(
         if (recent.isNotEmpty()) section("Recent", recent)
     }
 
-    /** Small glass capsule with an icon: a hint on the empty page. */
     private fun tip(icon: String, label: String, tint: Int) = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -179,7 +176,6 @@ class ClipboardDrawerView @JvmOverloads constructor(
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
     }
 
-    /** iOS-Settings-style icon tile: a vertical gradient square with a white glyph. */
     private fun tile(kind: ClipKind, sizeDp: Float = 34f) = ImageView(context).apply {
         setImageDrawable(ui.icon(kind.icon)); setColorFilter(Color.WHITE)
         val p = ui.dp(sizeDp * 0.24f); setPadding(p, p, p, p)
@@ -188,6 +184,39 @@ class ClipboardDrawerView @JvmOverloads constructor(
         ).apply { cornerRadius = ui.dp(sizeDp * 0.27f).toFloat() }
         elevation = ui.dp(1f).toFloat()
         layoutParams = LayoutParams(ui.dp(sizeDp), ui.dp(sizeDp))
+    }
+
+    private fun decodeThumbnail(path: String, targetPx: Int): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+            var sample = 1
+            while (opts.outWidth / sample > targetPx * 2 && opts.outHeight / sample > targetPx * 2) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun imageTile(path: String): View {
+        val size = ui.dp(52f)
+        val bmp = decodeThumbnail(path, size)
+        if (bmp == null) return tile(ClipKind.IMAGE, 44f)
+        val radius = ui.dp(10f).toFloat()
+        return ImageView(context).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, radius)
+                }
+            }
+            clipToOutline = true
+            layoutParams = LayoutParams(size, size)
+        }
     }
 
     private fun section(title: String, clips: List<ClipboardEntry>) {
@@ -207,7 +236,8 @@ class ClipboardDrawerView @JvmOverloads constructor(
     }
 
     private fun row(clip: ClipboardEntry): View {
-        val kind = ClipKind.of(clip.text)
+        val isImg = clip.isImage
+        val kind = if (isImg) ClipKind.IMAGE else ClipKind.of(clip.text)
         return LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -217,36 +247,55 @@ class ClipboardDrawerView @JvmOverloads constructor(
                 android.content.res.ColorStateList.valueOf(ui.pressColor()), null,
                 android.graphics.drawable.ColorDrawable(Color.WHITE)
             )
-            addView(tile(kind))
+            if (isImg && clip.imagePath != null) {
+                addView(imageTile(clip.imagePath))
+            } else {
+                addView(tile(kind))
+            }
+
             val texts = LinearLayout(context).apply {
                 orientation = VERTICAL
                 setPadding(ui.dp(14f), 0, ui.dp(8f), 0)
             }
-            // Only the start is shown (two lines), so a huge copy doesn't slow the list down.
-            val oneLine = clip.text.take(600).trim().replace(Regex("\\s+"), " ")
-            if (kind == ClipKind.LINK) {
-                val (host, path) = ClipKind.splitLink(oneLine)
-                texts.addView(ui.text(host, 15.5f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-                if (path.isNotEmpty()) texts.addView(ui.text(path, 13.5f, theme.textSecondary).apply {
-                    maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; setPadding(0, ui.dp(1f), 0, 0)
+
+            if (isImg && clip.imagePath != null) {
+                val file = File(clip.imagePath)
+                val ext = file.extension.uppercase().ifBlank { "IMG" }
+                val kb = (file.length() / 1024L).coerceAtLeast(1L)
+                texts.addView(ui.text("$ext Image", 15.5f, bold = true).apply { maxLines = 1 })
+                texts.addView(ui.text("${kb} KB · ${tr(ago(clip.timestamp))}", 12.5f, theme.textSecondary).apply {
+                    setPadding(0, ui.dp(4f), 0, 0)
                 })
             } else {
-                texts.addView(ui.text(oneLine, 15.5f).apply {
-                    maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-                    setLineSpacing(0f, 1.1f)
-                    if (kind == ClipKind.CODE) { letterSpacing = 0.12f; typeface = android.graphics.Typeface.create(typeface, android.graphics.Typeface.BOLD) }
+                val oneLine = clip.text.take(600).trim().replace(Regex("\\s+"), " ")
+                if (kind == ClipKind.LINK) {
+                    val (host, path) = ClipKind.splitLink(oneLine)
+                    texts.addView(ui.text(host, 15.5f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                    if (path.isNotEmpty()) texts.addView(ui.text(path, 13.5f, theme.textSecondary).apply {
+                        maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; setPadding(0, ui.dp(1f), 0, 0)
+                    })
+                } else {
+                    texts.addView(ui.text(oneLine, 15.5f).apply {
+                        maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+                        setLineSpacing(0f, 1.1f)
+                        if (kind == ClipKind.CODE) { letterSpacing = 0.12f; typeface = android.graphics.Typeface.create(typeface, android.graphics.Typeface.BOLD) }
+                    })
+                }
+                texts.addView(ui.text("${tr(kind.label)} · ${tr(ago(clip.timestamp))}", 12.5f, theme.textSecondary).apply {
+                    setPadding(0, ui.dp(4f), 0, 0)
                 })
             }
-            texts.addView(ui.text("${tr(kind.label)} · ${tr(ago(clip.timestamp))}", 12.5f, theme.textSecondary).apply {
-                setPadding(0, ui.dp(4f), 0, 0)
-            })
+
             addView(texts, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             if (clip.isPinned) addView(ImageView(context).apply {
                 setImageDrawable(ui.icon("ic_pin")); setColorFilter(theme.accentBlue)
                 layoutParams = LayoutParams(ui.dp(15f), ui.dp(15f))
             })
             isClickable = true
-            setOnClickListener { onClipSelected?.invoke(clip.text) }
+            setOnClickListener {
+                val entryCb = onEntrySelected
+                if (entryCb != null) entryCb.invoke(clip) else onClipSelected?.invoke(clip.text)
+            }
             setOnLongClickListener { showClipMenu(it, clip); true }
         }
     }
@@ -263,7 +312,9 @@ class ClipboardDrawerView @JvmOverloads constructor(
         val mine = IntArray(2); getLocationInWindow(mine)
         IOSContextMenu(context, theme)
             .item(if (clip.isPinned) tr("Unpin") else tr("Pin")) { h.pinClip(clip.id, !clip.isPinned); refreshClips() }
-            .item("Copy") { h.copyToClipboard(clip.text) }
+            .item("Copy") {
+                if (clip.isImage) h.copyImageToClipboard(clip) else h.copyToClipboard(clip.text, clip.htmlText)
+            }
             .item("Delete") { h.deleteClip(clip.id); refreshClips() }
             .show(this, (loc[0] - mine[0]).toFloat() + ui.dp(12f), (loc[1] - mine[1]).toFloat() + anchor.height / 2f, widthDp = 190)
     }

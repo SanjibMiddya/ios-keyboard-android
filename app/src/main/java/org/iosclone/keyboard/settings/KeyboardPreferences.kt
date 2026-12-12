@@ -536,6 +536,21 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getInt("clipboard_expiry_minutes", 0)
         set(value) = prefs.edit().putInt("clipboard_expiry_minutes", value.coerceAtLeast(0)).apply()
 
+    /** Report full DecorView height for contentTopInsets/visibleTopInsets so docked blur renders over live app content instead of black. */
+    var overlayBlurInsets: Boolean
+        get() = prefs.getBoolean("overlay_blur_insets", true)
+        set(value) = prefs.edit().putBoolean("overlay_blur_insets", value).apply()
+
+    /** Packages that keep default adjustResize insets unless the field is a search bar (IME_ACTION_SEARCH). */
+    var overlayBlurExcludedPackages: Set<String>
+        get() {
+            val defaultPkgs = "com.whatsapp,com.whatsapp.w4b,org.telegram.messenger,com.termux"
+            return prefs.getString("overlay_blur_excluded_packages", defaultPkgs)
+                ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                ?: defaultPkgs.split(',').toSet()
+        }
+        set(value) = prefs.edit().putString("overlay_blur_excluded_packages", value.joinToString(",")).apply()
+
     /** Your own text on the space bar (empty = none, like iOS). */
     var spaceBarText: String
         get() = prefs.getString("space_bar_text", "") ?: ""

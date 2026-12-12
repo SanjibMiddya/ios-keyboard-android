@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="emoji_stickers" path="emoji_stickers/" />
+    <files-path name="clipboard_images" path="clipboard_images/" />
     <cache-path name="fonts" path="fonts/" />
     <cache-path name="updates" path="updates/" />
     <cache-path name="share" path="share/" />

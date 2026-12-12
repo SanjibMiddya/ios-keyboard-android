@@ -1,9 +1,22 @@
 package org.iosclone.keyboard.clipboard
 
+import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import android.os.Build
 import android.util.Log
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import androidx.core.content.FileProvider
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class ClipboardManagerHelper(private val context: Context) {
 
@@ -11,11 +24,19 @@ class ClipboardManagerHelper(private val context: Context) {
     private val db = ClipboardDatabase(context)
 
     var onNewClipAvailable: ((String) -> Unit)? = null
+    var onNewImageClipAvailable: ((ClipboardEntry) -> Unit)? = null
 
     /** When false, copies are not saved to the history (quick paste still works). */
     var historyEnabled: () -> Boolean = { true }
 
+    @Volatile private var ignoreNextClipChange = false
+    private var lastProcessedSignature: String? = null
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (ignoreNextClipChange) {
+            ignoreNextClipChange = false
+            return@OnPrimaryClipChangedListener
+        }
         checkCurrentClip()
     }
 
@@ -26,6 +47,11 @@ class ClipboardManagerHelper(private val context: Context) {
 
     fun stopListening() {
         clipboard?.removePrimaryClipChangedListener(clipListener)
+    }
+
+    /** Re-reads the system clipboard when the IME gains focus (required on Android 10+). */
+    fun refreshFromSystem() {
+        checkCurrentClip()
     }
 
     fun getRecentClips(): List<ClipboardEntry> {
@@ -44,42 +70,212 @@ class ClipboardManagerHelper(private val context: Context) {
         db.clearAll()
     }
 
-    fun copyToClipboard(text: String) {
-        val clip = android.content.ClipData.newPlainText("Copied Text", text)
+    fun copyToClipboard(text: String, htmlText: String? = null) {
+        val clip = if (!htmlText.isNullOrBlank()) {
+            ClipData.newHtmlText("Copied Text", text, htmlText)
+        } else {
+            ClipData.newPlainText("Copied Text", text)
+        }
         clipboard?.setPrimaryClip(clip)
+    }
+
+    fun copyToClipboardSilently(text: String, htmlText: String? = null) {
+        ignoreNextClipChange = true
+        try {
+            copyToClipboard(text, htmlText)
+        } catch (e: Exception) {
+            ignoreNextClipChange = false
+            Log.e(TAG, "Failed silent clipboard copy", e)
+        }
+    }
+
+    fun copyImageToClipboard(entry: ClipboardEntry): Boolean {
+        val path = entry.imagePath ?: return false
+        val file = File(path)
+        if (!file.exists()) return false
+        return try {
+            val authority = "${context.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(context, authority, file)
+            val clip = ClipData.newUri(context.contentResolver, "Copied Image", uri)
+            ignoreNextClipChange = true
+            clipboard?.setPrimaryClip(clip)
+            true
+        } catch (e: Exception) {
+            ignoreNextClipChange = false
+            Log.e(TAG, "Failed to copy image to clipboard", e)
+            false
+        }
+    }
+
+    fun commitImageClip(
+        entry: ClipboardEntry,
+        inputConnection: InputConnection?,
+        editorInfo: EditorInfo?
+    ): Boolean {
+        if (inputConnection == null || editorInfo == null) return false
+        val path = entry.imagePath ?: return false
+        val file = File(path)
+        if (!file.exists()) return false
+
+        val mime = entry.mimeType ?: guessMimeFromFile(file)
+        val supported = EditorInfoCompat.getContentMimeTypes(editorInfo)
+        val canCommitDirect = supported.any {
+            it.equals(mime, ignoreCase = true) ||
+                it.equals("image/*", ignoreCase = true) ||
+                it.equals("*/*", ignoreCase = true)
+        }
+
+        return try {
+            val authority = "${context.packageName}.fileprovider"
+            val contentUri: Uri = FileProvider.getUriForFile(context, authority, file)
+            if (canCommitDirect) {
+                val description = ClipDescription("Clipboard Image", arrayOf(mime))
+                val inputContentInfo = InputContentInfoCompat(contentUri, description, null)
+                val flags = InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
+                if (InputConnectionCompat.commitContent(inputConnection, editorInfo, inputContentInfo, flags, null)) {
+                    return true
+                }
+            }
+            // Fallback: put image URI into system clipboard and trigger native paste
+            if (copyImageToClipboard(entry)) {
+                inputConnection.performContextMenuAction(android.R.id.paste)
+            } else {
+                false
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to commit image clip", e)
+            false
+        }
     }
 
     private fun checkCurrentClip() {
         try {
             val clipData = clipboard?.primaryClip ?: return
-            if (clipData.itemCount > 0) {
-                val description = clipboard.primaryClipDescription
-                // Don't capture password/sensitive fields
-                if (description?.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) == true ||
-                    description?.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) == true
-                ) {
-                    val text = clipData.getItemAt(0)?.text?.toString()?.trim() ?: return
-                    // Long copies too (keys, articles, code): up to 100k characters, well under
-                    // the 2 MB a database row can return.
-                    if (text.isNotEmpty() && text.length <= MAX_CLIP_CHARS) {
-                        if (historyEnabled()) db.addClip(text)
-                        // Offered in the bar only if it was copied just now (iOS), not an old
-                        // clip still sitting in the clipboard when the keyboard starts.
-                        val copiedAt = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
-                            description.timestamp.takeIf { it > 0 } else null
-                        val age = copiedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L
-                        if (age in 0..OFFER_FOR_MS) onNewClipAvailable?.invoke(text)
-                    }
+            if (clipData.itemCount <= 0) return
+
+            val description = clipboard.primaryClipDescription
+            val copiedAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                description?.timestamp?.takeIf { it > 0 } else null
+            // ClipDescription.timestamp is epoch millis (System.currentTimeMillis), not elapsedRealtime.
+            val age = copiedAt?.let { System.currentTimeMillis() - it } ?: 0L
+            val isFresh = age in -5_000L..OFFER_FOR_MS
+
+            val item = clipData.getItemAt(0)
+            val uri = item?.uri
+            val resolverMime = uri?.let { runCatching { context.contentResolver.getType(it) }.getOrNull() }
+            val isImageClip = uri != null && (
+                description?.hasMimeType("image/*") == true ||
+                resolverMime?.startsWith("image/") == true
+            )
+
+            if (isImageClip && uri != null) {
+                handleImageClip(uri, resolverMime, description, copiedAt, isFresh)
+                return
+            }
+
+            if (description?.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) == true ||
+                description?.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) == true ||
+                item?.text != null
+            ) {
+                // Do NOT trim: preserve indentation and newlines for code/formatted snippets.
+                val text = item?.text?.toString() ?: item?.coerceToText(context)?.toString() ?: return
+                val htmlText = item?.htmlText
+                if (text.isNotBlank() && text.length <= MAX_CLIP_CHARS) {
+                    val sig = "T:${copiedAt ?: 0}:${text.length}:${text.hashCode()}"
+                    if (sig == lastProcessedSignature) return
+                    lastProcessedSignature = sig
+
+                    if (historyEnabled()) db.addClip(text, htmlText)
+                    if (isFresh) onNewClipAvailable?.invoke(text)
                 }
             }
         } catch (e: Exception) {
-            Log.e("ClipboardManagerHelper", "Error checking primary clip", e)
+            Log.e(TAG, "Error checking primary clip", e)
         }
     }
 
+    private fun handleImageClip(
+        uri: Uri,
+        resolverMime: String?,
+        description: ClipDescription?,
+        copiedAt: Long?,
+        isFresh: Boolean
+    ) {
+        val sig = "I:${copiedAt ?: 0}:$uri"
+        if (sig == lastProcessedSignature) return
+
+        val mime = resolverMime?.takeIf { it.startsWith("image/") }
+            ?: (0 until (description?.mimeTypeCount ?: 0))
+                .map { description!!.getMimeType(it) }
+                .firstOrNull { it.startsWith("image/") }
+            ?: "image/png"
+
+        val savedFile = cacheImageFromUri(uri, mime) ?: return
+        lastProcessedSignature = sig
+
+        val id = if (historyEnabled()) db.addImageClip(savedFile.absolutePath, mime) else -1L
+        val entry = ClipboardEntry(
+            id = id,
+            text = "Image",
+            timestamp = System.currentTimeMillis(),
+            isPinned = false,
+            imagePath = savedFile.absolutePath,
+            mimeType = mime
+        )
+        if (isFresh) onNewImageClipAvailable?.invoke(entry)
+    }
+
+    private fun cacheImageFromUri(uri: Uri, mime: String): File? {
+        return try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_IMAGE_BYTES) return null
+                    buffer.write(chunk, 0, read)
+                }
+                buffer.toByteArray()
+            } ?: return null
+            if (bytes.isEmpty()) return null
+
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .take(8).joinToString("") { "%02x".format(it) }
+            val ext = when {
+                mime.contains("png", ignoreCase = true) -> "png"
+                mime.contains("webp", ignoreCase = true) -> "webp"
+                mime.contains("gif", ignoreCase = true) -> "gif"
+                else -> "jpg"
+            }
+            val dir = File(context.filesDir, "clipboard_images")
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, "img_${hash}.$ext")
+            if (!file.exists() || file.length() == 0L) {
+                FileOutputStream(file).use { it.write(bytes) }
+            }
+            file
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to cache clipboard image", e)
+            null
+        }
+    }
+
+    private fun guessMimeFromFile(file: File): String = when (file.extension.lowercase()) {
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        else -> "image/jpeg"
+    }
+
     companion object {
+        private const val TAG = "ClipboardManagerHelper"
         /** Longest copy kept in the history and offered for pasting. */
-        const val MAX_CLIP_CHARS = 100_000
+        const val MAX_CLIP_CHARS = 200_000
+        /** Maximum clipboard image size cached locally (15 MB). */
+        const val MAX_IMAGE_BYTES = 15 * 1024 * 1024
         /** How long after copying the bar offers to paste it. */
         const val OFFER_FOR_MS = 120_000L
     }

@@ -108,7 +108,7 @@ object KeyboardLayoutFactory {
             KeyboardMode.NUMERIC -> when {
                 myNumbers != null -> customPageRows(myNumbers, KeyDefinition(code = -3, label = if (gboardSymbols) "=\\<" else "#+=", keyType = KeyType.SWITCH_SYMBOL, weight = 1.4f), bottom)
                 gboardSymbols -> createGboardNumericRows(bottom)
-                else -> createNumericRows(bottom)
+                else -> createNumericRows(bottom, language)
             }
             KeyboardMode.SYMBOL -> when {
                 mySymbols != null -> customPageRows(mySymbols, KeyDefinition(code = -2, label = if (gboardSymbols) "?123" else "123", keyType = KeyType.SWITCH_NUMERIC, weight = 1.4f), bottom)
@@ -266,7 +266,7 @@ object KeyboardLayoutFactory {
      * InScript, Korean double consonants), like their iOS / standard layouts.
      */
     private fun letterRows(language: LanguageLayout, shifted: Boolean): List<String> = when (language) {
-        LanguageLayout.QWERTY, LanguageLayout.CHINESE_PINYIN, LanguageLayout.JAPANESE,
+        LanguageLayout.QWERTY, LanguageLayout.ENGLISH_IN, LanguageLayout.CHINESE_PINYIN, LanguageLayout.JAPANESE,
         LanguageLayout.ITALIAN, LanguageLayout.PORTUGUESE, LanguageLayout.DUTCH, LanguageLayout.POLISH,
         LanguageLayout.INDONESIAN -> listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
         LanguageLayout.QWERTZ -> listOf("qwertzuiopü", "asdfghjklöä", "yxcvbnm")
@@ -355,15 +355,16 @@ object KeyboardLayoutFactory {
         }
     }
 
-    private fun createNumericRows(bottom: BottomRowSpec): List<List<KeyDefinition>> {
+    private fun createNumericRows(bottom: BottomRowSpec, language: LanguageLayout = LanguageLayout.QWERTY): List<List<KeyDefinition>> {
         val row1 = "1234567890".map { c ->
             val accents = ACCENTS_MAP[c] ?: emptyList()
             KeyDefinition(code = c.code, label = c.toString(), keyType = KeyType.CHARACTER, weight = 1.0f, accents = accents)
         }
 
-        val row2Chars = listOf("-", "/", ":", ";", "(", ")", "$", "&", "@", "\"")
+        val currency = if (language == LanguageLayout.ENGLISH_IN || language == LanguageLayout.HINDI) "₹" else "$"
+        val row2Chars = listOf("-", "/", ":", ";", "(", ")", currency, "&", "@", "\"")
         val row2 = row2Chars.map { s ->
-            val accents = ACCENTS_MAP[s[0]] ?: emptyList()
+            val accents = if (s == "₹") listOf("₹", "$", "€", "£", "¥", "¢") else (ACCENTS_MAP[s[0]] ?: emptyList())
             KeyDefinition(code = s[0].code, label = s, keyType = KeyType.CHARACTER, weight = 1.0f, accents = accents)
         }
 

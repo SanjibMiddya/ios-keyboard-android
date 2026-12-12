@@ -163,7 +163,7 @@ class DictionaryEngine(private val context: Context) {
     private val properNouns = java.util.concurrent.ConcurrentHashMap<String, String>(16_000)
 
     /** How a word is normally written (proper nouns get their capitals), else null. */
-    fun properForm(word: String): String? = if (currentLanguage == LanguageLayout.QWERTY && !knownInOtherLanguage(word.lowercase())) properNouns[word.lowercase()] else null
+    fun properForm(word: String): String? = if (currentLanguage.isEnglish && !knownInOtherLanguage(word.lowercase())) properNouns[word.lowercase()] else null
 
     /** Tests: secondary dictionaries currently loaded. */
     fun secondaryLanguagesForTest(): Set<LanguageLayout> = secondary.keys.toSet()
@@ -239,7 +239,20 @@ class DictionaryEngine(private val context: Context) {
                 synchronized(lock) { loading.remove(language); if (language == currentLanguage) { data = null; dataLanguage = language } }
                 return
             }
-            val extra = if (file != null && imported.isNotEmpty()) HashMap(imported).apply { putAll(user) } else user
+            val extra = HashMap<String, Long>().apply {
+                if (language == LanguageLayout.ENGLISH_IN) {
+                    try {
+                        context.assets.open("dictionaries/en_in_overlay.txt").bufferedReader().useLines { lines ->
+                            for (l in lines) {
+                                val t = l.indexOf('\t')
+                                if (t > 0) put(l.substring(0, t).lowercase(), l.substring(t + 1).toLongOrNull() ?: 50_000_000L)
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (file != null && imported.isNotEmpty()) putAll(imported)
+                putAll(user)
+            }
             val lexicon = input.use {
                 SymSpellLexicon.load(it, maxWords = 200_000, indexedWords = 50_000, extra = extra)
             }
@@ -262,7 +275,7 @@ class DictionaryEngine(private val context: Context) {
             val trie = Trie()
             val top = minOf(30_000, lexicon.size)
             for (i in 0 until top) trie.insert(lexicon.words[i], frequencyScore(lexicon.counts[i]))
-            if (language == LanguageLayout.QWERTY) synchronized(personal) { personal.clear(); personalTotal.clear() }.also { loadPersonal() }
+            if (language.isEnglish) synchronized(personal) { personal.clear(); personalTotal.clear() }.also { loadPersonal() }
             synchronized(lock) {
                 loading.remove(language)
                 if (language == currentLanguage) {
@@ -347,7 +360,7 @@ class DictionaryEngine(private val context: Context) {
         val primary = data
         val otherLanguage = if (primary != null && autocorrectEnabled) sentenceLanguage(previousWords, primary) else null
         val otherData = otherLanguage?.let { sentenceData[it] }
-        val english = currentLanguage == LanguageLayout.QWERTY && otherData == null
+        val english = currentLanguage.isEnglish && otherData == null
         val ignored = undoManager.isIgnored(rawInput)
 
         // Deterministic English fixes: contractions ("dont" → "don't"), "i" → "I", common typos ("teh").
@@ -597,13 +610,13 @@ class DictionaryEngine(private val context: Context) {
             // Sentence start in English: the built-in counts come from books and subtitles
             // ("the", "he"); people texting start with "I", "hey", "thanks"… Blend a
             // messaging prior in (the user's own habits still win through contextProb).
-            if (previousWords.isEmpty() && currentLanguage == LanguageLayout.QWERTY) {
+            if (previousWords.isEmpty() && currentLanguage.isEnglish) {
                 val w = predictionTuning.chatStartWeight
                 for ((word, p) in CHAT_STARTS) scores[word] = (1 - w) * (scores[word] ?: contextProb(d, word, previousWords)) + w * p
                 for (k in scores.keys.toList()) if (k !in CHAT_STARTS) scores[k] = (1 - w) * scores[k]!!
             }
         }
-        if (scores.isEmpty() && currentLanguage == LanguageLayout.QWERTY && prev == null) listOf("i", "the", "i'm").forEachIndexed { i, w -> scores[w] = 1.0 - i * 0.1 }
+        if (scores.isEmpty() && currentLanguage.isEnglish && prev == null) listOf("i", "the", "i'm").forEachIndexed { i, w -> scores[w] = 1.0 - i * 0.1 }
         val startOfSentence = previousWords.isEmpty()
         val list = scores.entries.sortedByDescending { it.value }.map { it.key }.take(3).map { w ->
             when {
@@ -827,7 +840,7 @@ class DictionaryEngine(private val context: Context) {
     companion object {
         /** Word list file for a language (null = none). */
         fun wordListFor(language: LanguageLayout): String? = when (language) {
-            LanguageLayout.QWERTY -> "en_words.txt"
+            LanguageLayout.QWERTY, LanguageLayout.ENGLISH_IN -> "en_words.txt"
             LanguageLayout.SPANISH -> "es_words.txt"
             LanguageLayout.AZERTY -> "fr_words.txt"
             LanguageLayout.QWERTZ -> "de_words.txt"

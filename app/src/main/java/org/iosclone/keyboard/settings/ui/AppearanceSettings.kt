@@ -276,7 +276,55 @@ fun KeyboardStyleSection(prefs: KeyboardPreferences, config: AppearanceConfig, o
                 checked = config.glassBlur,
                 onCheckedChange = { onChange(config.copy(glassBlur = it)) }
             )
-            if (config.glassBlur) BlurStatusLine()
+            if (config.glassBlur) {
+                var overlayBlur by remember { mutableStateOf(prefs.overlayBlurInsets) }
+                var excludedPkgsText by remember {
+                    mutableStateOf(prefs.overlayBlurExcludedPackages.joinToString(", "))
+                }
+                IOSSettingsToggleRow(
+                    title = "Blur Over App Content",
+                    subtitle = "Search bars stay blurred; chat/terminal boxes keep adjustResize",
+                    checked = overlayBlur,
+                    onCheckedChange = {
+                        overlayBlur = it
+                        prefs.overlayBlurInsets = it
+                    }
+                )
+                if (overlayBlur) {
+                    IOSSettingsActionRow(
+                        title = "Blur-Excluded Apps",
+                        subtitle = excludedPkgsText.ifBlank { "None (all inputs use overlay blur)" },
+                        onClick = {
+                            val input = android.widget.EditText(context).apply {
+                                setText(excludedPkgsText)
+                                hint = "com.whatsapp, com.termux"
+                                isSingleLine = false
+                            }
+                            val pad = (20 * context.resources.displayMetrics.density).toInt()
+                            val container = FrameLayout(context).apply {
+                                setPadding(pad, pad / 2, pad, 0)
+                                addView(input)
+                            }
+                            android.app.AlertDialog.Builder(context)
+                                .setTitle("Blur-Excluded Package Names")
+                                .setMessage("Comma-separated packages that keep default insets (except search bars).")
+                                .setView(container)
+                                .setPositiveButton("Save") { _, _ ->
+                                    val cleaned = input.text.toString()
+                                        .split(',')
+                                        .map { it.trim() }
+                                        .filter { it.isNotEmpty() }
+                                        .toSet()
+                                    prefs.overlayBlurExcludedPackages = cleaned
+                                    excludedPkgsText = cleaned.joinToString(", ")
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
+                    )
+                }
+                BlurStatusLine()
+            }
         }
         IOSSettingsToggleRow(
             title = "Custom Look",

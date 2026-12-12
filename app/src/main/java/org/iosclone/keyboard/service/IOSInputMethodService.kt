@@ -203,8 +203,20 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         clipboardHelper.onNewClipAvailable = { clip ->
             mainHandler.post {
                 if (preferences.clipboardAutoSuggest && clip != pastedClip) {
+                    quickPasteImageEntry = null
                     clipOfferedAt = android.os.SystemClock.uptimeMillis()
                     suggestionStripView?.showQuickPaste(clip)
+                    mainHandler.removeCallbacks(expireQuickPaste)
+                    mainHandler.postDelayed(expireQuickPaste, org.iosclone.keyboard.clipboard.ClipboardManagerHelper.OFFER_FOR_MS)
+                }
+            }
+        }
+        clipboardHelper.onNewImageClipAvailable = { imgEntry ->
+            mainHandler.post {
+                if (preferences.clipboardAutoSuggest && imgEntry.imagePath != pastedImagePath) {
+                    quickPasteImageEntry = imgEntry
+                    clipOfferedAt = android.os.SystemClock.uptimeMillis()
+                    suggestionStripView?.showQuickPaste(QUICK_PASTE_IMAGE_LABEL)
                     mainHandler.removeCallbacks(expireQuickPaste)
                     mainHandler.postDelayed(expireQuickPaste, org.iosclone.keyboard.clipboard.ClipboardManagerHelper.OFFER_FOR_MS)
                 }
@@ -567,8 +579,13 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt())
             onCandidateSelected = { candidate -> commitCandidate(candidate) }
             onQuickPasteSelected = { pasteText ->
-                currentInputConnection?.commitText(pasteText, 1)
-                clipPasted(pasteText)
+                val img = quickPasteImageEntry
+                if (img != null && pasteText == QUICK_PASTE_IMAGE_LABEL) {
+                    pasteClipEntry(img)
+                } else {
+                    pasteClipText(pasteText)
+                    clipPasted(pasteText)
+                }
             }
             onClipboardRequested = { showClipboardDrawer() }
             onToolsRequested = { showToolsBar(null) }
@@ -705,8 +722,13 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             val expected = content.measuredHeight.takeIf { it > 0 } ?: lastKeyboardHeight.takeIf { it > 0 } ?: return
             val top = (if (window?.window?.attributes?.height == ViewGroup.LayoutParams.MATCH_PARENT) decorH - expected else 0).coerceAtLeast(0)
             if (isFloating() || decorH == 0) return
-            outInsets.contentTopInsets = top
-            outInsets.visibleTopInsets = top
+            if (shouldUseOverlayBlurInsets()) {
+                outInsets.contentTopInsets = decorH
+                outInsets.visibleTopInsets = decorH
+            } else {
+                outInsets.contentTopInsets = top
+                outInsets.visibleTopInsets = top
+            }
             outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
             outInsets.touchableRegion.set(0, top, content.measuredWidth, top + expected)
             return
@@ -731,6 +753,29 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
             outInsets.touchableRegion.set(0, visibleTop, content.width, visibleBottom)
         }
+        if (shouldUseOverlayBlurInsets()) {
+            val decorHeight = window?.window?.decorView?.height ?: 0
+            if (decorHeight > 0) {
+                outInsets.contentTopInsets = decorHeight
+                outInsets.visibleTopInsets = decorHeight
+            }
+        }
+    }
+
+    private fun isSearchInputField(): Boolean {
+        val info = currentInputEditorInfo ?: return false
+        val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+        if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return true
+        val hint = info.hintText?.toString().orEmpty().lowercase()
+        return "search" in hint || "find" in hint
+    }
+
+    private fun shouldUseOverlayBlurInsets(): Boolean {
+        if (!preferences.overlayBlurInsets) return false
+        if (isSearchInputField()) return true
+        val pkg = currentInputEditorInfo?.packageName
+        if (!pkg.isNullOrBlank() && pkg in preferences.overlayBlurExcludedPackages) return false
+        return true
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -750,6 +795,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         org.iosclone.keyboard.i18n.I18n.init(this)
         if (org.iosclone.keyboard.i18n.I18n.current != builtLanguage && rootLayout != null) setInputView(onCreateInputView())
         super.onStartInputView(info, restarting)
+        if (::clipboardHelper.isInitialized) clipboardHelper.refreshFromSystem()
         appearanceCache = null
         rootFrame?.post { updateBottomGap() }
 
@@ -860,14 +906,80 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     /** The last clip pasted (from the bar, the clipboard panel or the app's own Paste). */
     private var pastedClip: String? = null
+    private var pastedImagePath: String? = null
+    private var quickPasteImageEntry: org.iosclone.keyboard.clipboard.ClipboardEntry? = null
+    private val QUICK_PASTE_IMAGE_LABEL = "Image"
     private var clipOfferedAt = 0L
-    private val expireQuickPaste = Runnable { suggestionStripView?.showQuickPaste(null) }
+    private val expireQuickPaste = Runnable {
+        quickPasteImageEntry = null
+        suggestionStripView?.showQuickPaste(null)
+    }
 
     /** A clip was pasted: stop offering it (it isn't offered again after page switches). */
     private fun clipPasted(text: String) {
         pastedClip = text
+        quickPasteImageEntry = null
         mainHandler.removeCallbacks(expireQuickPaste)
         suggestionStripView?.showQuickPaste(null)
+    }
+
+    private fun pasteClipEntry(entry: org.iosclone.keyboard.clipboard.ClipboardEntry) {
+        if (entry.isImage) {
+            val ok = clipboardHelper.commitImageClip(entry, currentInputConnection, currentInputEditorInfo)
+            pastedImagePath = entry.imagePath
+            quickPasteImageEntry = null
+            mainHandler.removeCallbacks(expireQuickPaste)
+            suggestionStripView?.showQuickPaste(null)
+            if (!ok) {
+                android.widget.Toast.makeText(this, "This app does not support image paste", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        pasteClipText(entry.text, entry.htmlText)
+        clipPasted(entry.text)
+    }
+
+    /** Pastes multi-line and long text (up to 200k chars) without dropping line breaks or overflowing Binder. */
+    private fun pasteClipText(rawText: String, htmlText: String? = null) {
+        val ic = currentInputConnection ?: return
+        val pkg = currentInputEditorInfo?.packageName.orEmpty()
+        val isTermux = pkg.startsWith("com.termux")
+
+        if (isTermux) {
+            clipboardHelper.copyToClipboardSilently(rawText, null)
+            if (ic.performContextMenuAction(android.R.id.paste)) return
+            // Terminals expect CR (\r) for line breaks in commitText streams.
+            val termText = rawText.replace("\r\n", "\r").replace("\n", "\r")
+            commitInChunks(ic, termText)
+            return
+        }
+
+        if (!htmlText.isNullOrBlank()) {
+            clipboardHelper.copyToClipboardSilently(rawText, htmlText)
+            if (ic.performContextMenuAction(android.R.id.paste)) return
+        }
+
+        val normalized = rawText.replace("\r\n", "\n")
+        commitInChunks(ic, normalized)
+    }
+
+    private fun commitInChunks(ic: android.view.inputmethod.InputConnection, text: String) {
+        val chunkSize = 4000
+        if (text.length <= chunkSize) {
+            ic.commitText(text, 1)
+            return
+        }
+        ic.beginBatchEdit()
+        try {
+            var i = 0
+            while (i < text.length) {
+                val end = minOf(i + chunkSize, text.length)
+                ic.commitText(text.substring(i, end), 1)
+                i = end
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
     }
 
     /** The app pasted the offered clip itself (its own Paste menu): it shows up before the cursor. */
@@ -1302,8 +1414,12 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (300 * density).toInt())
             bindHelper(clipboardHelper)
+            onEntrySelected = { entry ->
+                pasteClipEntry(entry)
+                showMainKeyboard()
+            }
             onClipSelected = { text ->
-                currentInputConnection?.commitText(text, 1)
+                pasteClipText(text)
                 clipPasted(text)
                 showMainKeyboard()
             }
@@ -2162,7 +2278,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     /** iOS-style wrong-word fixes from context once a word ends ("your welcome" → "you're welcome"). */
     private fun applyContextFix() {
-        if (!preferences.autocorrectEnabled || currentLanguage != LanguageLayout.QWERTY) return
+        if (!preferences.autocorrectEnabled || !currentLanguage.isEnglish) return
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: return
         val (n, repl) = org.iosclone.keyboard.dictionary.ContextFixes.fix(before) ?: return
