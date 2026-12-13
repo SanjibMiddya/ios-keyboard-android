@@ -2146,8 +2146,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             }
         )
         val newMode = if (shouldCap) KeyboardMode.UPPERCASE else KeyboardMode.LOWERCASE
-        // Don't prematurely clear Enter auto-cap before the app finishes inserting '
-'.
+        // Don't prematurely clear Enter auto-cap before the app finishes inserting newline.
         if (newMode == KeyboardMode.LOWERCASE && currentMode == KeyboardMode.UPPERCASE &&
             android.os.SystemClock.uptimeMillis() < enterCapitalizeUntilMs
         ) {
