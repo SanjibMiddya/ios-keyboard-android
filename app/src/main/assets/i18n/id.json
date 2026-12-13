@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Hapus kata pengisi dan perbaiki tata bahasa dengan Gemini",
   "Auto-Capture Screenshots & Photos": "Otomatis Tangkap Tangkapan Layar & Foto",
   "Add recent screenshots and photos to clipboard": "Tambahkan tangkapan layar dan foto terbaru ke papan klip",
-  "Allow Photos for recent screenshots": "Izinkan Foto untuk tangkapan layar terbaru"
+  "Allow Photos for recent screenshots": "Izinkan Foto untuk tangkapan layar terbaru",
+  "Benglish Voice Typing": "Dikte Benglish",
+  "Speak Bengali or English and output Romanized Benglish": "Ucapkan Bengali atau Inggris untuk hasil Benglish Latin"
 }

@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Geminiで言い淀みを除き文法を整えます",
   "Auto-Capture Screenshots & Photos": "スクリーンショットと写真を自動取得",
   "Add recent screenshots and photos to clipboard": "最近のスクリーンショットや写真をクリップボードに追加",
-  "Allow Photos for recent screenshots": "最近のスクリーンショットに写真を許可"
+  "Allow Photos for recent screenshots": "最近のスクリーンショットに写真を許可",
+  "Benglish Voice Typing": "ベングリッシュ音声入力",
+  "Speak Bengali or English and output Romanized Benglish": "ベンガル語や英語を話してローマ字ベングリッシュで入力"
 }

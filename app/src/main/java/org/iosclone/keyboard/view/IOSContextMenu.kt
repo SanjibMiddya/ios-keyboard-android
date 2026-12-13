@@ -3,7 +3,9 @@ package org.iosclone.keyboard.view
 import org.iosclone.keyboard.i18n.tr
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -11,14 +13,16 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
 import org.iosclone.keyboard.theme.ColorMath
 import org.iosclone.keyboard.theme.ThemeColors
 
 /**
- * iOS 26 style popup menu (globe / emoji long-press, "⋯" on wide screens): a big
- * rounded glass card with plain text rows, the current choice on a gray pill and
- * an optional row of icon buttons (the one-handed keyboard positions).
+ * iOS 26 style popup menu (globe / emoji long-press, "⋯" on wide screens, translate
+ * language picker): a big rounded glass card with scrollable text rows when the list
+ * exceeds available screen height, the current choice on a gray pill, and an optional
+ * row of icon buttons (the one-handed keyboard positions).
  */
 class IOSContextMenu(
     private val context: Context,
@@ -40,7 +44,9 @@ class IOSContextMenu(
     fun dismiss() = popup?.dismiss()
 
     /** Builds the card (also used directly by screenshot tests). */
-    fun buildContent(): LinearLayout {
+    fun buildContent(): LinearLayout = buildContent(maxItemsHeightPx = 0)
+
+    fun buildContent(maxItemsHeightPx: Int): LinearLayout {
         val panelColor = if (theme.isDark) 0xFC2C2C2E.toInt() else 0xFCFFFFFF.toInt()
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -53,7 +59,27 @@ class IOSContextMenu(
             val p = (8 * d).toInt()
             setPadding(p, p, p, p)
         }
-        for (it in items) root.addView(row(it))
+        if (maxItemsHeightPx > 0 && items.isNotEmpty()) {
+            val listCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            for (it in items) listCol.addView(row(it))
+            val scroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = true
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                isNestedScrollingEnabled = true
+                addView(
+                    listCol,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+            root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxItemsHeightPx))
+        } else {
+            for (it in items) root.addView(row(it))
+        }
         if (iconItems.isNotEmpty()) {
             val bar = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -103,34 +129,62 @@ class IOSContextMenu(
     }
 
     /**
-     * Shows the card above [anchorView]-relative rect ([anchorLeft], [anchorTop]),
-     * left-aligned with it like the iOS globe menu, clamped to the anchor view.
+     * Shows the card above or below [anchorView]-relative rect ([anchorLeft], [anchorTop]),
+     * clamped inside the visible window and automatically scrollable when taller than available space.
      */
     fun show(anchorView: View, anchorLeft: Float, anchorTop: Float, widthDp: Int = 250, alignRight: Boolean = false, below: Boolean = false) {
         if (anchorView.windowToken == null) return
-        val content = buildContent()
         val w = (widthDp * d).toInt()
-        content.measure(
+        val loc = IntArray(2)
+        anchorView.getLocationInWindow(loc)
+        val margin = (8 * d).toInt()
+        val windowHeight = anchorView.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
+
+        val unconstrained = buildContent(maxItemsHeightPx = 0)
+        unconstrained.measure(
             View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
-        val h = content.measuredHeight
+        val naturalH = unconstrained.measuredHeight
+
+        val maxAllowedH = if (below) {
+            val belowSpace = windowHeight - (loc[1] + anchorTop.toInt() + margin) - margin * 2
+            maxOf(belowSpace, (240 * d).toInt()).coerceAtMost((windowHeight * 0.65f).toInt())
+        } else {
+            val aboveSpace = loc[1] + anchorTop.toInt() - margin * 2
+            maxOf(aboveSpace, (240 * d).toInt()).coerceAtMost((windowHeight * 0.65f).toInt())
+        }
+
+        val chromePad = (16 * d).toInt() + if (iconItems.isNotEmpty()) (54 * d).toInt() else 0
+        val content: View
+        val h: Int
+        if (naturalH > maxAllowedH && maxAllowedH > chromePad + (80 * d).toInt()) {
+            val scrollH = (maxAllowedH - chromePad).coerceAtLeast((120 * d).toInt())
+            content = buildContent(maxItemsHeightPx = scrollH)
+            h = maxAllowedH
+        } else {
+            content = unconstrained
+            h = naturalH
+        }
+
         // Never focusable: a focusable popup takes window focus from the app's text field, and
         // Android then hides the keyboard (and the menu with it), over and over.
         popup = PopupWindow(content, w, h, false).apply {
             isFocusable = false
+            isTouchable = true
             isOutsideTouchable = true
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             setOnDismissListener { open.remove(this@IOSContextMenu) }
             elevation = 18f * d
-            isClippingEnabled = false
+            isClippingEnabled = true
         }
-        val loc = IntArray(2)
-        anchorView.getLocationInWindow(loc)
-        val margin = (8 * d).toInt()
+
         var x = loc[0] + anchorLeft.toInt() - (if (alignRight) w else 0)
-        x = x.coerceIn(loc[0] + margin, loc[0] + anchorView.width - w - margin)
-        val y = if (below) loc[1] + anchorTop.toInt() + margin else (loc[1] + anchorTop.toInt() - h - margin).coerceAtLeast(margin)
+        x = x.coerceIn(loc[0] + margin, (loc[0] + anchorView.width - w - margin).coerceAtLeast(loc[0] + margin))
+        val rawY = if (below) loc[1] + anchorTop.toInt() + margin else loc[1] + anchorTop.toInt() - h - margin
+        val maxY = (windowHeight - h - margin).coerceAtLeast(margin)
+        val y = rawY.coerceIn(margin, maxY)
         try {
             popup?.showAtLocation(anchorView, Gravity.NO_GRAVITY, x, y)
             open.add(this)

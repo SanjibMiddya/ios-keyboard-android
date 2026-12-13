@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Verwijder stopwoorden en verbeter grammatica met Gemini",
   "Auto-Capture Screenshots & Photos": "Schermafbeeldingen & foto’s automatisch toevoegen",
   "Add recent screenshots and photos to clipboard": "Recente schermafbeeldingen en foto’s aan klembord toevoegen",
-  "Allow Photos for recent screenshots": "Foto’s toestaan voor recente schermafbeeldingen"
+  "Allow Photos for recent screenshots": "Foto’s toestaan voor recente schermafbeeldingen",
+  "Benglish Voice Typing": "Benglish-spraakinvoer",
+  "Speak Bengali or English and output Romanized Benglish": "Spreek Bengaals of Engels voor geromaniseerd Benglish"
 }

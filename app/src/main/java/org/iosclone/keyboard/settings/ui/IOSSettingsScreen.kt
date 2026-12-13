@@ -110,6 +110,7 @@ private fun IOSSettingsScreenContent(prefs: KeyboardPreferences, onAutoUpdateCha
     var writingTools by remember { mutableStateOf(prefs.writingToolsEnabled) }
     var dictationAutoPunctuation by remember { mutableStateOf(prefs.dictationAutoPunctuation) }
     var aiVoiceCleanup by remember { mutableStateOf(prefs.aiVoiceCleanupEnabled) }
+    var benglishVoice by remember { mutableStateOf(prefs.benglishVoiceEnabled) }
     var dictationEnabled by remember { mutableStateOf(prefs.dictationEnabled) }
     var dictationEngine by remember { mutableStateOf(prefs.dictationEngine) }
     val voiceLocale = prefs.activeLanguage.localeCode
@@ -1235,6 +1236,15 @@ private fun IOSSettingsScreenContent(prefs: KeyboardPreferences, onAutoUpdateCha
                     onCheckedChange = {
                         aiVoiceCleanup = it
                         prefs.aiVoiceCleanupEnabled = it
+                    }
+                )
+                IOSSettingsToggleRow(
+                    title = "Benglish Voice Typing",
+                    subtitle = "Speak Bengali or English and output Romanized Benglish",
+                    checked = benglishVoice,
+                    onCheckedChange = {
+                        benglishVoice = it
+                        prefs.benglishVoiceEnabled = it
                     }
                 )
                 IOSSettingsActionRow(

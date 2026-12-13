@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Gemini से अनावश्यक शब्द हटाएँ और व्याकरण सुधारें",
   "Auto-Capture Screenshots & Photos": "स्क्रीनशॉट और फ़ोटो ऑटो-कैप्चर करें",
   "Add recent screenshots and photos to clipboard": "हाल के स्क्रीनशॉट और फ़ोटो क्लिपबोर्ड में जोड़ें",
-  "Allow Photos for recent screenshots": "हाल के स्क्रीनशॉट के लिए फ़ोटो की अनुमति दें"
+  "Allow Photos for recent screenshots": "हाल के स्क्रीनशॉट के लिए फ़ोटो की अनुमति दें",
+  "Benglish Voice Typing": "बेंगलिश वॉइस टाइपिंग",
+  "Speak Bengali or English and output Romanized Benglish": "बंगाली या अंग्रेज़ी बोलें और रोमन बेंगलिश में लिखें"
 }

@@ -243,7 +243,12 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                     }
                     dictationBuffer.append(piece)
                     lastDictationPartial = ""
-                    suggestionStripView?.setDictationStatus(dictationBuffer.toString())
+                    ramblerGlowOverlay?.pulseSpeech()
+                    val previewRaw = dictationBuffer.toString()
+                    val previewShown = if (isBenglishVoiceMode()) {
+                        org.iosclone.keyboard.dictation.BengaliTransliterator.toBenglish(previewRaw)
+                    } else previewRaw
+                    suggestionStripView?.setDictationStatus(previewShown)
                 }
             } else {
                 liveDictation.final(text)
@@ -276,18 +281,25 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
         voiceDictationEngine.onPartialTextRecognized = { partial ->
             lastDictationPartial = partial.trim()
-            val preview = buildString {
+            if (lastDictationPartial.isNotEmpty()) ramblerGlowOverlay?.pulseSpeech()
+            val previewRaw = buildString {
                 if (dictationBuffer.isNotEmpty()) {
                     append(dictationBuffer)
                     if (lastDictationPartial.isNotEmpty()) append(' ')
                 }
                 append(lastDictationPartial)
             }.trim()
-            suggestionStripView?.setDictationStatus(preview.ifEmpty { "Listening…" })
+            val previewShown = if (isBenglishVoiceMode() && previewRaw.isNotEmpty()) {
+                org.iosclone.keyboard.dictation.BengaliTransliterator.toBenglish(previewRaw)
+            } else previewRaw
+            suggestionStripView?.setDictationStatus(previewShown.ifEmpty { "Listening…" })
             if (!voiceDictationEngine.isDictationActive && !wtDescribeActive && !emojiSearchActive) liveDictation.partial(partial)
         }
         voiceDictationEngine.onStatusChanged = { status ->
-            if (voiceDictationEngine.isDictationActive) suggestionStripView?.setDictationStatus(status)
+            // Do not overwrite already spoken preview words with "Listening…" when recognizer restarts between phrases.
+            if (voiceDictationEngine.isDictationActive && dictationBuffer.isEmpty() && lastDictationPartial.isEmpty()) {
+                suggestionStripView?.setDictationStatus(status)
+            }
         }
         voiceDictationEngine.onPermissionNeeded = { requestAudioPermission() }
         voiceDictationEngine.enginePreference = {
@@ -302,10 +314,11 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             if (listening) {
                 setDictationUi(true)
             } else {
-                if (dictationBuffer.isNotEmpty() || lastDictationPartial.isNotEmpty()) {
+                val hasPending = dictationBuffer.isNotEmpty() || lastDictationPartial.isNotEmpty()
+                setDictationUi(false)
+                if (hasPending) {
                     commitDictationBuffer()
                 }
-                setDictationUi(false)
             }
         }
     }
@@ -369,13 +382,18 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
      * stored it — that stored flag is ignored now). Those phones get the backdrop blur.
      */
     private var windowTooTall = false
+    /** True once expandSoftInputWindow() has asked the IME window to wrap (survives HyperOS resetting attrs to MATCH_PARENT). */
+    private var wrapRequestedEver = false
 
     private fun watchBlurWindowSize(win: Window) {
         if (blurSizeWatcherAdded) return
         blurSizeWatcherAdded = true
         win.decorView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             val content = rootLayout ?: return@addOnLayoutChangeListener
-            if (content.height > 0 && v.height > 0) checkBlurWindowSize(v.height, content.height)
+            if (content.height > 0 && v.height > 0) {
+                val wrapped = wrapRequestedEver || win.attributes.height == ViewGroup.LayoutParams.WRAP_CONTENT
+                checkBlurWindowSize(v.height, content.height, wrapRequested = wrapped)
+            }
             updateBlurBackdrop()
         }
     }
@@ -586,10 +604,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         frame.addView(rootLayout)
 
         ramblerGlowOverlay = org.iosclone.keyboard.view.RamblerGlowOverlayView(this).apply {
-            // Soft bottom-bar Rambler aurora (only covers bottom bar + gentle upward plume, never borders whole keyboard).
+            // Soft bottom-bar Rambler aurora (covers bottom bar + responsive upward plume, never borders whole keyboard).
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                (88 * density).toInt(),
+                (116 * density).toInt(),
                 Gravity.BOTTOM
             )
             translationZ = 16f * density
@@ -721,6 +739,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         val blur = useWindowBlur()
         val winParams = win.attributes
         val winHeight = if (blur) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+        if (blur) wrapRequestedEver = true
         if (winParams.height != winHeight) {
             winParams.height = winHeight
             win.attributes = winParams
@@ -873,9 +892,11 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         val label = info.label?.toString().orEmpty().lowercase()
         val combined = "$hint $label"
 
-        // 1. Browser URL bars
+        // 1. Browser URL bars & webpage form inputs (Chrome, Brave, Firefox, Edge, etc.)
         val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
         if (variation == android.text.InputType.TYPE_TEXT_VARIATION_URI) return true
+        val pkg = info.packageName.orEmpty()
+        if (pkg in BROWSER_BLUR_PACKAGES) return true
 
         // 2. Explicit Search bars (Settings Search, Play Store Search, etc.)
         if ("search" in combined || "find" in combined) return true
@@ -922,7 +943,22 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         rootLayout?.requestLayout()
         window?.window?.decorView?.requestLayout()
         appearanceCache = null
-        rootFrame?.post { updateBottomGap() }
+        // Recover from HyperOS resetting IME window height to MATCH_PARENT ("not wrapped yet")
+        // so real blur / BlurBackdrop always engages without ever needing force-stop.
+        if (blurWanted() && !hasRealBlur()) {
+            configureWindowTranslucency(window?.window)
+            expandSoftInputWindow(rootFrame)
+        }
+        rootFrame?.post {
+            updateBottomGap()
+            val decorH = window?.window?.decorView?.height ?: 0
+            val kbH = rootLayout?.height ?: 0
+            if (decorH > 0 && kbH > 0 && blurWanted() && !hasRealBlur()) {
+                val wrapped = wrapRequestedEver || window?.window?.attributes?.height == ViewGroup.LayoutParams.WRAP_CONTENT
+                checkBlurWindowSize(decorH, kbH, wrapRequested = wrapped)
+            }
+            updateBlurBackdrop()
+        }
 
         val imeAction = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         val noEnterAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
@@ -1001,10 +1037,43 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         if (liveDictation.showingLive && (newSelStart != newSelEnd || newSelEnd != candidatesEnd)) liveDictation.userEdited()
         if (keyboardView?.isTrackpadMode == true) return
         noticeAppPaste()
-        if (newSelStart == newSelEnd && wordBuffer.isEmpty()) {
-            checkCursorWordForSuggestions()
-            refreshAutoCapitalization()
+        if (newSelStart != newSelEnd) {
+            // User selected a range of text: drop any stale typing buffer/suggestions.
+            if (wordBuffer.isNotEmpty() || cursorWordFix != null) {
+                wordBuffer.clear()
+                currentWordTouches.clear()
+                cursorWordFix = null
+                lastGlideWord = null
+                suggestionStripView?.clearSuggestions()
+            }
+            return
+        }
+        if (wordBuffer.isNotEmpty()) {
+            // Verify cursor is still at the end of wordBuffer; if the user tapped elsewhere
+            // (e.g. "I a|good" while buffer still held "goo"), clear stale buffer immediately.
+            val buf = wordBuffer.toString()
+            val ic = currentInputConnection
+            val before = try { ic?.getTextBeforeCursor(buf.length + 1, 0)?.toString() } catch (_: Exception) { null }
+            val stillAtBuffer = before == null || (
+                before.endsWith(buf, ignoreCase = true) &&
+                (before.length == buf.length || !(before[before.length - buf.length - 1].isLetter() || before[before.length - buf.length - 1] == '\''))
+            )
+            if (!stillAtBuffer) {
+                wordBuffer.clear()
+                currentWordTouches.clear()
+                cursorWordFix = null
+                lastGlideWord = null
+                if (!checkCursorWordForSuggestions()) {
+                    if (pendingMathMatch == null) updateNextWordPredictions()
+                }
+                refreshAutoCapitalization()
+            }
         } else {
+            val handled = checkCursorWordForSuggestions()
+            if (!handled && (newSelStart != oldSelStart || newSelEnd != oldSelEnd) && pendingMathMatch == null && lastGlideWord == null) {
+                updateNextWordPredictions()
+            }
+            refreshAutoCapitalization()
         }
     }
 
@@ -1124,30 +1193,32 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
      * Cursor moved into a misspelled word (or one that was just autocorrected): show
      * fixes in the prediction bar — tapping one replaces the whole word. No pop-ups.
      */
-    private fun checkCursorWordForSuggestions() {
+    private fun checkCursorWordForSuggestions(): Boolean {
         cursorWordFix = null
         try {
-            val ic = currentInputConnection ?: return
+            val ic = currentInputConnection ?: return false
             val textBefore = ic.getTextBeforeCursor(40, 0)?.toString() ?: ""
             val textAfter = ic.getTextAfterCursor(40, 0)?.toString() ?: ""
             val wordBefore = textBefore.takeLastWhile { it.isLetter() || it == '\'' }
             val wordAfter = textAfter.takeWhile { it.isLetter() || it == '\'' }
             val currentWord = wordBefore + wordAfter
-            if (currentWord.length < 2 || wordAfter.isEmpty() && wordBefore.isEmpty()) return
+            if (currentWord.length < 2 || wordAfter.isEmpty() && wordBefore.isEmpty()) return false
             // Only inside a word (not right after it while typing on).
-            if (wordAfter.isEmpty()) return
+            if (wordAfter.isEmpty()) return false
             val undoRecord = dictionaryEngine.undoManager.shouldUndoOnDelete(textBefore)
-            if (dictionaryEngine.isKnownWord(currentWord) && undoRecord == null) return
+            if (dictionaryEngine.isKnownWord(currentWord) && undoRecord == null) return false
             val fixes = dictionaryEngine.getFuzzySuggestions(currentWord, limit = 3).toMutableList()
             undoRecord?.originalTyped?.let { if (it !in fixes) fixes.add(0, it) }
-            if (fixes.isEmpty()) return
+            if (fixes.isEmpty()) return false
             cursorWordFix = wordBefore.length to wordAfter.length
             suggestionStripView?.setSuggestions(org.iosclone.keyboard.dictionary.AutocorrectResult(
                 centerCandidate = fixes[0], leftCandidate = fixes.getOrNull(1) ?: "", rightCandidate = fixes.getOrNull(2) ?: "",
                 isExactMatch = true, rawTypedWord = ""
             ))
+            return true
         } catch (e: Exception) {
             Log.e(tag, "checkCursorWordForSuggestions handled safely", e)
+            return false
         }
     }
 
@@ -3135,7 +3206,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         val root = rootFrame ?: return
         val current = if (target) translateTo else translateFrom
         val menu = IOSContextMenu(this, currentTheme)
-        val codes = (listOf(current) + org.iosclone.keyboard.translate.TranslateLanguages.codes).distinct().take(12)
+        val codes = (listOf(current) + org.iosclone.keyboard.translate.TranslateLanguages.codes).distinct()
         for (c in codes) menu.item(org.iosclone.keyboard.translate.TranslateLanguages.name(c), selected = c == current) {
             if (target) { preferences.translationTargetLang = c; setTranslateLanguages(translateFrom, c) }
             else setTranslateLanguages(c, translateTo)
@@ -3199,13 +3270,19 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
-    /** Tick (✓) tapped: commit spoken dictation buffer (with optional Gemini cleanup) & smoothly close Rambler glow. */
+    private fun isBenglishVoiceMode(): Boolean =
+        preferences.benglishVoiceEnabled && currentLanguage.localeCode.startsWith("en")
+
+    /** Tick (✓) tapped: stop mic, close glow smoothly, then commit spoken buffer (with Gemini Benglish/cleanup if enabled). */
     private fun confirmDictation() {
-        commitDictationBuffer()
+        val raw = drainDictationBuffer()
         if (voiceDictationEngine.isDictationActive) {
             voiceDictationEngine.stopListening()
         }
         setDictationUi(false)
+        if (raw.isNotEmpty()) {
+            commitDictatedText(raw)
+        }
     }
 
     /** Cross (✕) tapped: discard all spoken dictation text & smoothly close Rambler glow. */
@@ -3219,7 +3296,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         setDictationUi(false)
     }
 
-    private fun commitDictationBuffer() {
+    private fun drainDictationBuffer(): String {
         val raw = buildString {
             if (dictationBuffer.isNotEmpty()) {
                 append(dictationBuffer)
@@ -3229,35 +3306,54 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }.trim()
         dictationBuffer.clear()
         lastDictationPartial = ""
-        if (raw.isEmpty()) return
+        return raw
+    }
 
-        val ic = currentInputConnection
-        val before = try { ic?.getTextBeforeCursor(8, 0)?.toString().orEmpty() } catch (_: Exception) { "" }
+    private fun commitDictationBuffer() {
+        val raw = drainDictationBuffer()
+        if (raw.isNotEmpty()) commitDictatedText(raw)
+    }
+
+    private fun commitDictatedText(raw: String) {
+        val ic = currentInputConnection ?: return
+        val before = try { ic.getTextBeforeCursor(8, 0)?.toString().orEmpty() } catch (_: Exception) { "" }
         val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'“‘/") " " else ""
+        val benglish = isBenglishVoiceMode()
+        val hasBengali = org.iosclone.keyboard.dictation.BengaliTransliterator.containsBengali(raw)
 
         val useAiCleanup = preferences.aiVoiceCleanupEnabled &&
             preferences.aiProvider == "gemini" &&
             preferences.geminiApiKey.isNotBlank() &&
-            raw.split(Regex("\\s+")).size >= 3
+            (benglish || hasBengali || raw.split(Regex("\\s+")).size >= 2)
 
         if (useAiCleanup) {
             suggestionStripView?.setDictationStatus("Polishing…")
             translateScope.launch {
-                val cleaned = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.clean(
-                    apiKey = preferences.geminiApiKey,
-                    model = preferences.geminiModel,
-                    rawText = raw
-                ).trim()
-                val finalText = leadingSpace + cleaned.ifEmpty { raw }
-                liveDictation.final(finalText)
-                suggestionStripView?.setDictationStatus(null)
-                updateNextWordPredictions()
+                try {
+                    val cleaned = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.clean(
+                        apiKey = preferences.geminiApiKey,
+                        model = preferences.geminiModel,
+                        rawText = raw,
+                        benglishMode = benglish
+                    ).trim()
+                    val fallback = if (benglish && hasBengali) org.iosclone.keyboard.dictation.BengaliTransliterator.toBenglish(raw) else raw
+                    val finalText = leadingSpace + cleaned.ifEmpty { fallback }
+                    (currentInputConnection ?: ic).commitText(finalText, 1)
+                } finally {
+                    if (!voiceDictationEngine.isDictationActive) {
+                        suggestionStripView?.setDictationStatus(null)
+                    }
+                    updateNextWordPredictions()
+                }
             }
         } else {
-            val formatted = if (preferences.dictationAutoPunctuation && (before.isBlank() || before.trimEnd().lastOrNull() in setOf('.', '!', '?', '\n'))) {
-                raw.replaceFirstChar { it.uppercaseChar() }
+            val base = if (benglish && hasBengali) {
+                org.iosclone.keyboard.dictation.BengaliTransliterator.toBenglish(raw)
             } else raw
-            liveDictation.final(leadingSpace + formatted)
+            val formatted = if (preferences.dictationAutoPunctuation && (before.isBlank() || before.trimEnd().lastOrNull() in setOf('.', '!', '?', '\n'))) {
+                base.replaceFirstChar { it.uppercaseChar() }
+            } else base
+            ic.commitText(leadingSpace + formatted, 1)
             updateNextWordPredictions()
         }
     }
@@ -3266,7 +3362,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         showMainKeyboard()
         dictationBuffer.clear()
         lastDictationPartial = ""
-        voiceDictationEngine.startListening(currentLanguage.localeCode.replace('_', '-'))
+        val benglish = isBenglishVoiceMode()
+        voiceDictationEngine.preferGoogleInAuto = benglish
+        val listenLocale = if (benglish) "bn-IN" else currentLanguage.localeCode.replace('_', '-')
+        voiceDictationEngine.startListening(listenLocale)
         if (voiceDictationEngine.isDictationActive) {
             setDictationUi(true)
         }

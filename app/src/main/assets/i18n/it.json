@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Rimuovi intercalari e correggi la grammatica con Gemini",
   "Auto-Capture Screenshots & Photos": "Acquisisci automaticamente screenshot e foto",
   "Add recent screenshots and photos to clipboard": "Aggiungi screenshot e foto recenti agli appunti",
-  "Allow Photos for recent screenshots": "Consenti Foto per gli screenshot recenti"
+  "Allow Photos for recent screenshots": "Consenti Foto per gli screenshot recenti",
+  "Benglish Voice Typing": "Dettatura in benglish",
+  "Speak Bengali or English and output Romanized Benglish": "Parla bengalese o inglese e ottieni benglish in caratteri latini"
 }

@@ -68,6 +68,9 @@ class VoiceDictationEngine(private val context: Context) {
 
     fun googleAvailable(): Boolean = try { SpeechRecognizer.isRecognitionAvailable(context) } catch (_: Throwable) { false }
 
+    /** Prefer Google recognizer when Benglish/mixed speech mode is enabled (supports bn-IN + live RMS). */
+    var preferGoogleInAuto: Boolean = false
+
     /** Engine that would run right now for [localeCode], or null when none can. */
     fun resolveEngine(localeCode: String): Engine? {
         val offlineReady = VoskModels.isReady(context, localeCode)
@@ -75,6 +78,7 @@ class VoiceDictationEngine(private val context: Context) {
             Engine.OFFLINE -> if (offlineReady) Engine.OFFLINE else null
             Engine.GOOGLE -> if (googleAvailable()) Engine.GOOGLE else null
             Engine.AUTO -> when {
+                preferGoogleInAuto && googleAvailable() -> Engine.GOOGLE
                 offlineReady -> Engine.OFFLINE
                 googleAvailable() -> Engine.GOOGLE
                 else -> null
@@ -240,8 +244,14 @@ class VoiceDictationEngine(private val context: Context) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> { stopListening(); onPermissionNeeded?.invoke() }
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER ->
                     fallbackOrFail("No connection to the speech service")
-                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                    fallbackOrFail("The speech service doesn’t support this language here")
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                    if (locale == "bn-IN") {
+                        locale = "en-IN"
+                        restartGoogle(150)
+                    } else {
+                        fallbackOrFail("The speech service doesn’t support this language here")
+                    }
+                }
                 SpeechRecognizer.ERROR_AUDIO -> fail("The microphone is busy or unavailable")
                 else -> fallbackOrFail("The speech service stopped (error $error)")
             }

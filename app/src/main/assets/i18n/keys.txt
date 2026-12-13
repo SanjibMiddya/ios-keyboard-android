@@ -759,3 +759,5 @@ Remove filler words and fix grammar using Gemini
 Auto-Capture Screenshots & Photos
 Add recent screenshots and photos to clipboard
 Allow Photos for recent screenshots
+Benglish Voice Typing
+Speak Bengali or English and output Romanized Benglish

@@ -553,6 +553,11 @@ class KeyboardPreferences(context: Context) {
         get() = prefs.getBoolean("ai_voice_cleanup_enabled", true)
         set(value) = prefs.edit().putBoolean("ai_voice_cleanup_enabled", value).apply()
 
+    /** Understand Bengali & mixed Benglish speech and output Romanized Benglish (English letters). */
+    var benglishVoiceEnabled: Boolean
+        get() = prefs.getBoolean("benglish_voice_enabled", true)
+        set(value) = prefs.edit().putBoolean("benglish_voice_enabled", value).apply()
+
     /** Auto-surface recent screenshots and photos in clipboard when Photos permission is granted. */
     var clipboardCaptureScreenshots: Boolean
         get() = prefs.getBoolean("clipboard_capture_screenshots", true)

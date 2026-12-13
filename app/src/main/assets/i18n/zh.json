@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "使用 Gemini 去除语气词并修正语法",
   "Auto-Capture Screenshots & Photos": "自动获取截图和照片",
   "Add recent screenshots and photos to clipboard": "将最近的截图和照片添加到剪贴板",
-  "Allow Photos for recent screenshots": "允许访问照片以显示最近截图"
+  "Allow Photos for recent screenshots": "允许访问照片以显示最近截图",
+  "Benglish Voice Typing": "Benglish 语音输入",
+  "Speak Bengali or English and output Romanized Benglish": "说孟加拉语或英语，输出拉丁字母 Benglish"
 }

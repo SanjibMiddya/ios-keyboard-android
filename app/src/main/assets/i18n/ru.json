@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Удаление слов-паразитов и исправление грамматики через Gemini",
   "Auto-Capture Screenshots & Photos": "Автозахват скриншотов и фото",
   "Add recent screenshots and photos to clipboard": "Добавлять недавние скриншоты и фото в буфер обмена",
-  "Allow Photos for recent screenshots": "Разрешить Фото для недавних скриншотов"
+  "Allow Photos for recent screenshots": "Разрешить Фото для недавних скриншотов",
+  "Benglish Voice Typing": "Голосовой ввод Benglish",
+  "Speak Bengali or English and output Romanized Benglish": "Говорите на бенгальском или английском для вывода на Benglish"
 }

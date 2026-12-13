@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Usuwaj przerywniki i poprawiaj gramatykę przez Gemini",
   "Auto-Capture Screenshots & Photos": "Automatycznie zapisuj zrzuty ekranu i zdjęcia",
   "Add recent screenshots and photos to clipboard": "Dodawaj ostatnie zrzuty ekranu i zdjęcia do schowka",
-  "Allow Photos for recent screenshots": "Zezwól na Zdjęcia dla ostatnich zrzutów"
+  "Allow Photos for recent screenshots": "Zezwól na Zdjęcia dla ostatnich zrzutów",
+  "Benglish Voice Typing": "Dyktowanie Benglish",
+  "Speak Bengali or English and output Romanized Benglish": "Mów po bengalsku lub angielsku, aby pisać w Benglish"
 }

@@ -759,5 +759,7 @@
   "Remove filler words and fix grammar using Gemini": "Gemini로 군말을 제거하고 문법을 교정합니다",
   "Auto-Capture Screenshots & Photos": "스크린샷 및 사진 자동 감지",
   "Add recent screenshots and photos to clipboard": "최근 스크린샷과 사진을 클립보드에 추가",
-  "Allow Photos for recent screenshots": "최근 스크린샷을 위해 사진 허용"
+  "Allow Photos for recent screenshots": "최근 스크린샷을 위해 사진 허용",
+  "Benglish Voice Typing": "벵글리시 음성 입력",
+  "Speak Bengali or English and output Romanized Benglish": "벵골어 또는 영어로 말하고 로마자 벵글리시로 출력"
 }
