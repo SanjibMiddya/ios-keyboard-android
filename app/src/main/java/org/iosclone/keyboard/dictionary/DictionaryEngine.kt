@@ -250,9 +250,18 @@ class DictionaryEngine(private val context: Context) {
                         }
                     } catch (_: Exception) {}
                 }
-                if (file != null && imported.isNotEmpty()) putAll(imported)
+                if (file != null && imported.isNotEmpty()) {
+                    // Boost imported word counts to real corpus scale so Benglish/Hinglish words rank
+                    // inside top 20k completions & glide trie and are never treated as low-frequency junk.
+                    for ((w, c) in imported) {
+                        val boosted = if (c < 1_000_000L) (c * 140L).coerceIn(3_000_000L, 60_000_000L) else c
+                        val prev = this[w]
+                        if (prev == null || boosted > prev) put(w, boosted)
+                    }
+                }
                 putAll(user)
             }
+            if (imported.isNotEmpty()) importedWordsByLang[language] = imported.keys else importedWordsByLang.remove(language)
             val lexicon = input.use {
                 SymSpellLexicon.load(it, maxWords = 200_000, indexedWords = 50_000, extra = extra)
             }
@@ -296,10 +305,14 @@ class DictionaryEngine(private val context: Context) {
     /** Maps raw corpus counts (1 … 2.6e10) onto 1..1000 for the trie / glide ranking. */
     private fun frequencyScore(count: Long): Int = (ln(count.toDouble() + 1) * 40).toInt().coerceIn(1, 1000)
 
+    /** Per-language set of user-imported words so they are never autocorrected or overridden by typo rules. */
+    private val importedWordsByLang = java.util.concurrent.ConcurrentHashMap<LanguageLayout, Set<String>>()
+
     fun isKnownWord(word: String): Boolean {
         val w = word.lowercase()
         val d = data ?: return true // unknown until loaded: never flag anything
-        return d.lexicon.contains(w) || synchronized(lock) { learned.containsKey(w) } || knownInOtherLanguage(w)
+        return d.lexicon.contains(w) || synchronized(lock) { learned.containsKey(w) } || knownInOtherLanguage(w) ||
+            (importedWordsByLang[currentLanguage]?.contains(w) == true)
     }
 
     /** For benchmarks: words of the active lexicon, most frequent first. */
@@ -363,11 +376,14 @@ class DictionaryEngine(private val context: Context) {
         val english = currentLanguage.isEnglish && otherData == null
         val ignored = undoManager.isIgnored(rawInput)
 
+        val inImported = importedWordsByLang[currentLanguage]?.contains(lower) == true
+
         // Deterministic English fixes: contractions ("dont" → "don't"), "i" → "I", common typos ("teh").
+        // Never overwrite an explicitly imported word (e.g. Benglish "hoyto") via TypoCorrectionCorpus.
         if (english && autocorrectEnabled && !ignored) {
             val fix = when {
                 lower == "i" -> "I"
-                else -> CONTRACTIONS[lower] ?: TypoCorrectionCorpus.findCorrection(lower)?.takeIf { !it.equals(lower, true) }
+                else -> CONTRACTIONS[lower] ?: if (!inImported) TypoCorrectionCorpus.findCorrection(lower)?.takeIf { !it.equals(lower, true) } else null
             }
             if (fix != null && fix != rawInput) {
                 val cased = if (fix == "I" || fix.startsWith("I'") || fix.startsWith("I ")) fix else applyCasing(fix, rawInput)
@@ -377,8 +393,8 @@ class DictionaryEngine(private val context: Context) {
         }
 
         // Names, places and brands get their capitals ("london" → "London", "iphone" → "iPhone").
-        // (Not for words of the user's other languages: Spanish "como" isn't Lake Como.)
-        if (english && autocorrectEnabled && !ignored && rawInput.all { it.isLowerCase() || it == '\'' } && !knownInOtherLanguage(lower)) {
+        // (Not for words of the user's other languages or imported word lists.)
+        if (english && autocorrectEnabled && !ignored && !inImported && rawInput.all { it.isLowerCase() || it == '\'' } && !knownInOtherLanguage(lower)) {
             properNouns[lower]?.let { p ->
                 return AutocorrectResult(p, rawInput, "", false, rawInput, isAutocorrectCandidate = true)
             }
@@ -388,9 +404,9 @@ class DictionaryEngine(private val context: Context) {
         val lex = d.lexicon
         val rank = lex.rankOf(lower)
         val learnedCount = synchronized(lock) { learned[lower] }
-        // "Known" = a real word (or one the user has typed). Junk-only entries are not.
+        // "Known" = a real word (or one the user has typed / imported). Junk-only entries are not.
         val knownInPrimary = otherData != null && primary != null && primary.lexicon.rankOf(lower).let { it >= 0 && primary.cleanCount[it] > 0 }
-        val known = (rank >= 0 && d.cleanCount[rank] > 0) || learnedCount != null || knownInOtherLanguage(lower) || knownInPrimary
+        val known = (rank >= 0 && d.cleanCount[rank] > 0) || learnedCount != null || knownInOtherLanguage(lower) || knownInPrimary || inImported
         val tu = autocorrectTuning
 
         // Candidates: completions of what is typed + corrections within two edits.

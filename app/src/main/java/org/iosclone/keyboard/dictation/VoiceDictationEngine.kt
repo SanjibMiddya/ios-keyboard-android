@@ -24,13 +24,12 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * Dictation engine supporting three modes:
- *  - **Direct Audio -> Gemini Multimodal** (default when Gemini API key + internet are active):
- *    captures clean 16kHz PCM audio via AudioRecord with zero system beep sounds, no mid-speech
- *    restarts, real-time microphone RMS for the Rambler aurora, and true multi-language / code-switched
- *    speech recognition (English + Benglish + Hinglish + any language in the same sentence).
- *  - **Offline (Vosk)** — on-device recognition when offline or selected in Settings.
- *  - **Google SpeechRecognizer** — fallback when no Gemini key is set.
+ * Low-latency dictation engine supporting:
+ *  - **Direct AudioRecord -> AAC -> Gemini Multimodal (Background Silence-Chunked)**:
+ *    zero system mid-speech beeps, real-time 25Hz RMS aurora, skips the initial 180ms start-chime
+ *    window so the mic never hears its own chime, and flushes completed spoken phrases in the
+ *    background on natural ~0.75s pauses so tapping Tick (✓) delivers text almost instantly.
+ *  - **Offline (Vosk)** & **Google SpeechRecognizer** fallbacks when offline or no API key is set.
  */
 class VoiceDictationEngine(private val context: Context) {
 
@@ -45,14 +44,15 @@ class VoiceDictationEngine(private val context: Context) {
     private val commandProcessor = DictationCommandProcessor()
     private var lastSpeechAt = 0L
 
-    // Direct AudioRecord state (zero beeps, continuous multi-language capture)
+    // Direct AudioRecord state (zero mid-speech beeps, continuous multi-language capture)
     private val directAudioRunning = AtomicBoolean(false)
     @Volatile private var directAudioMode = false
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile private var audioThread: Thread? = null
     private val pcmLock = Any()
     private var pcmBuffer: ByteArrayOutputStream? = null
-    @Volatile private var voicedFrames = 0
+    @Volatile private var voicedFramesInChunk = 0
+    @Volatile private var totalRecordedBytes = 0
 
     var isDictationActive = false
         private set
@@ -63,10 +63,12 @@ class VoiceDictationEngine(private val context: Context) {
     var enginePreference: () -> Engine = { Engine.AUTO }
     /** Prefer Google recognizer when Benglish/mixed speech mode is enabled (supports bn-IN + live RMS). */
     var preferGoogleInAuto: Boolean = false
-    /** When true, uses direct AudioRecord -> Gemini multimodal (zero system beeps, true multi-language). */
+    /** When true, uses direct AudioRecord -> AAC -> Gemini multimodal. */
     var useDirectAudioProvider: (() -> Boolean)? = null
-    /** Called when direct audio stops automatically (e.g. max duration or silence timeout with speech). */
-    var onAudioCaptured: ((ByteArray) -> Unit)? = null
+    /** Called on natural speech pauses during direct audio recording so phrases pre-transcribe in background. */
+    var onAudioChunkReady: ((ByteArray) -> Unit)? = null
+    /** Called when direct audio stops automatically (max duration or silence timeout with remaining tail audio). */
+    var onAudioCaptured: ((ByteArray?) -> Unit)? = null
 
     var textBeforeProvider: (() -> String)? = null
     var autoCapitalize = true
@@ -78,7 +80,6 @@ class VoiceDictationEngine(private val context: Context) {
     var onStatusChanged: ((String) -> Unit)? = null
     var onRmsChanged: ((Float) -> Unit)? = null
     var onPermissionNeeded: (() -> Unit)? = null
-    /** No engine can run; [message] explains what to do (e.g. download the offline model). */
     var onUnavailable: ((String) -> Unit)? = null
 
     private val spokenEmojis = mapOf(
@@ -93,10 +94,6 @@ class VoiceDictationEngine(private val context: Context) {
 
     fun googleAvailable(): Boolean = try { SpeechRecognizer.isRecognitionAvailable(context) } catch (_: Throwable) { false }
 
-    /**
-     * Returns true when a phone/VoIP call is active or another app is actively capturing
-     * microphone audio (ignoring silenced sessions, REMOTE_SUBMIX, and passive HOTWORD listeners).
-     */
     fun isMicrophoneBusy(): Boolean {
         return try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
@@ -148,12 +145,10 @@ class VoiceDictationEngine(private val context: Context) {
             return
         }
 
-        // Direct Audio -> Gemini multimodal mode (zero beeps, continuous multi-language)
         if (useDirectAudioProvider?.invoke() == true) {
             if (startDirectAudio()) {
                 return
             }
-            // Fall through to standard engine if AudioRecord failed to open
         }
 
         val engine = resolveEngine(localeCode)
@@ -175,22 +170,26 @@ class VoiceDictationEngine(private val context: Context) {
     }
 
     /**
-     * Stops direct audio capture and returns a complete 16kHz mono WAV byte array if speech was captured,
-     * or null if nothing usable was recorded.
+     * Stops direct audio capture and returns the remaining raw 16kHz PCM bytes (if speech was captured
+     * since the last background chunk), or null if no trailing speech remains.
      */
-    fun stopAndCaptureAudio(): ByteArray? {
+    fun stopAndCapturePcm(): ByteArray? {
         if (!directAudioMode) return null
         val pcm = stopDirectAudioInternal(keepBuffer = true)
-        val hadVoice = voicedFrames >= 2
-        voicedFrames = 0
+        val hadVoice = voicedFramesInChunk >= 2
+        voicedFramesInChunk = 0
+        totalRecordedBytes = 0
         val wasActive = isDictationActive
         isDictationActive = false
         directAudioMode = false
         main.removeCallbacksAndMessages(null)
         if (wasActive) onDictationStateChanged?.invoke(false)
         if (pcm == null || pcm.size < MIN_PCM_BYTES || !hadVoice) return null
-        return wrapPcmAsWav(pcm, DIRECT_SAMPLE_RATE)
+        return pcm
     }
+
+    /** Backwards-compatible helper returning WAV bytes. */
+    fun stopAndCaptureAudio(): ByteArray? = stopAndCapturePcm()?.let { AacAudioEncoder.wrapPcmAsWav(it, DIRECT_SAMPLE_RATE) }
 
     fun stopListening() {
         val wasActive = isDictationActive
@@ -198,7 +197,8 @@ class VoiceDictationEngine(private val context: Context) {
         if (directAudioMode) {
             stopDirectAudioInternal(keepBuffer = false)
             directAudioMode = false
-            voicedFrames = 0
+            voicedFramesInChunk = 0
+            totalRecordedBytes = 0
         }
         main.removeCallbacksAndMessages(null)
         vosk?.stop(); vosk = null
@@ -213,7 +213,7 @@ class VoiceDictationEngine(private val context: Context) {
         VoskSession.release()
     }
 
-    // ------------------------------------------------------------------ Direct AudioRecord (Zero-Beep)
+    // ------------------------------------------------------------------ Direct AudioRecord (Zero-Beep + Silence Chunking)
 
     private fun startDirectAudio(): Boolean {
         val minBuf = AudioRecord.getMinBufferSize(
@@ -255,9 +255,10 @@ class VoiceDictationEngine(private val context: Context) {
         }
 
         synchronized(pcmLock) {
-            pcmBuffer = ByteArrayOutputStream(65536)
+            pcmBuffer = ByteArrayOutputStream(32768)
         }
-        voicedFrames = 0
+        voicedFramesInChunk = 0
+        totalRecordedBytes = 0
         audioRecord = rec
         directAudioRunning.set(true)
         directAudioMode = true
@@ -268,9 +269,12 @@ class VoiceDictationEngine(private val context: Context) {
         onStatusChanged?.invoke("Listening…")
 
         val t = Thread({
-            val shortChunk = ShortArray(640) // 40ms @ 16kHz -> ~25Hz real-time RMS
+            val shortChunk = ShortArray(640) // 40ms @ 16kHz -> 25Hz real-time RMS
             val byteChunk = ByteArray(shortChunk.size * 2)
             var lastNoteMs = SystemClock.elapsedRealtime()
+            var silentFramesSinceVoice = 0
+            var framesSkippedForChime = 0
+
             while (directAudioRunning.get()) {
                 val read = try {
                     rec.read(shortChunk, 0, shortChunk.size)
@@ -279,6 +283,12 @@ class VoiceDictationEngine(private val context: Context) {
                 }
                 if (read <= 0) {
                     if (read < 0) break
+                    continue
+                }
+
+                // Skip first ~160ms (4 frames) so our own start chime is never recorded into PCM
+                if (framesSkippedForChime < CHIME_SKIP_FRAMES) {
+                    framesSkippedForChime++
                     continue
                 }
 
@@ -300,28 +310,61 @@ class VoiceDictationEngine(private val context: Context) {
                 }
 
                 if (rms > VOICE_ACTIVITY_RMS) {
-                    voicedFrames++
+                    voicedFramesInChunk++
+                    silentFramesSinceVoice = 0
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastNoteMs >= 500L) {
                         lastNoteMs = now
                         main.post { if (directAudioMode && isDictationActive) noteSpeech() }
                     }
+                } else if (voicedFramesInChunk > 0) {
+                    silentFramesSinceVoice++
                 }
 
+                var chunkToFlush: ByteArray? = null
                 var exceededMax = false
                 synchronized(pcmLock) {
                     val out = pcmBuffer
                     if (out != null) {
-                        out.write(byteChunk, 0, read * 2)
-                        if (out.size() >= MAX_PCM_BYTES) exceededMax = true
+                        // Trim leading dead silence before speech starts in each chunk
+                        if (voicedFramesInChunk > 0 || out.size() < PRE_SPEECH_KEEP_BYTES) {
+                            out.write(byteChunk, 0, read * 2)
+                            totalRecordedBytes += read * 2
+                        }
+
+                        // Background flush on natural pause (~720ms silence after >= 1.1s of speech)
+                        val pauseReady = voicedFramesInChunk >= MIN_VOICED_FRAMES_FOR_CHUNK &&
+                            silentFramesSinceVoice >= SILENCE_PAUSE_FRAMES &&
+                            out.size() >= MIN_CHUNK_BYTES
+                        val chunkTooLong = out.size() >= MAX_CHUNK_BYTES
+
+                        if ((pauseReady || chunkTooLong) && onAudioChunkReady != null) {
+                            chunkToFlush = out.toByteArray()
+                            out.reset()
+                            voicedFramesInChunk = 0
+                            silentFramesSinceVoice = 0
+                        }
+
+                        if (totalRecordedBytes >= MAX_TOTAL_PCM_BYTES) {
+                            exceededMax = true
+                        }
                     }
                 }
+
+                chunkToFlush?.let { pcmPiece ->
+                    main.post {
+                        if (directAudioMode && isDictationActive) {
+                            onAudioChunkReady?.invoke(pcmPiece)
+                        }
+                    }
+                }
+
                 if (exceededMax) {
                     directAudioRunning.set(false)
                     main.post {
                         if (directAudioMode && isDictationActive) {
-                            val wav = stopAndCaptureAudio()
-                            if (wav != null) onAudioCaptured?.invoke(wav)
+                            val tail = stopAndCapturePcm()
+                            onAudioCaptured?.invoke(tail)
                         }
                     }
                     break
@@ -338,7 +381,7 @@ class VoiceDictationEngine(private val context: Context) {
         val rec = audioRecord
         audioRecord = null
         try { rec?.stop() } catch (_: Throwable) {}
-        try { audioThread?.join(250) } catch (_: Throwable) {}
+        try { audioThread?.join(220) } catch (_: Throwable) {}
         audioThread = null
         try { rec?.release() } catch (_: Throwable) {}
         synchronized(pcmLock) {
@@ -346,42 +389,6 @@ class VoiceDictationEngine(private val context: Context) {
             pcmBuffer = null
             return bytes
         }
-    }
-
-    private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val totalDataLen = 36 + pcm.size
-        val byteRate = sampleRate * 2 // 16-bit mono
-        val out = ByteArray(44 + pcm.size)
-        // RIFF header
-        out[0] = 'R'.code.toByte(); out[1] = 'I'.code.toByte(); out[2] = 'F'.code.toByte(); out[3] = 'F'.code.toByte()
-        writeIntLE(out, 4, totalDataLen)
-        out[8] = 'W'.code.toByte(); out[9] = 'A'.code.toByte(); out[10] = 'V'.code.toByte(); out[11] = 'E'.code.toByte()
-        // fmt subchunk
-        out[12] = 'f'.code.toByte(); out[13] = 'm'.code.toByte(); out[14] = 't'.code.toByte(); out[15] = ' '.code.toByte()
-        writeIntLE(out, 16, 16) // PCM fmt chunk size
-        writeShortLE(out, 20, 1) // AudioFormat = 1 (PCM)
-        writeShortLE(out, 22, 1) // NumChannels = 1 (Mono)
-        writeIntLE(out, 24, sampleRate)
-        writeIntLE(out, 28, byteRate)
-        writeShortLE(out, 32, 2) // BlockAlign
-        writeShortLE(out, 34, 16) // BitsPerSample
-        // data subchunk
-        out[36] = 'd'.code.toByte(); out[37] = 'a'.code.toByte(); out[38] = 't'.code.toByte(); out[39] = 'a'.code.toByte()
-        writeIntLE(out, 40, pcm.size)
-        System.arraycopy(pcm, 0, out, 44, pcm.size)
-        return out
-    }
-
-    private fun writeIntLE(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = (value and 0xFF).toByte()
-        buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
-        buf[offset + 2] = ((value shr 16) and 0xFF).toByte()
-        buf[offset + 3] = ((value shr 24) and 0xFF).toByte()
-    }
-
-    private fun writeShortLE(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = (value and 0xFF).toByte()
-        buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
     }
 
     // ------------------------------------------------------------------ Vosk
@@ -422,7 +429,6 @@ class VoiceDictationEngine(private val context: Context) {
 
     private fun restartGoogle(delay: Long) = main.postDelayed({ if (isDictationActive && !directAudioMode) startGoogle() }, delay)
 
-    /** Google failed for good: switch to the offline model if it is there. */
     private fun fallbackOrFail(reason: String) {
         if (VoskModels.isReady(context, locale) && enginePreference() != Engine.GOOGLE) {
             try { speechRecognizer?.cancel() } catch (_: Exception) {}
@@ -455,7 +461,7 @@ class VoiceDictationEngine(private val context: Context) {
         override fun onResults(results: Bundle?) {
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (!text.isNullOrBlank()) processDictatedSpeech(text)
-            restartGoogle(100) // continuous dictation
+            restartGoogle(100)
         }
 
         override fun onError(error: Int) {
@@ -525,8 +531,8 @@ class VoiceDictationEngine(private val context: Context) {
     private val silenceStop = Runnable {
         if (isDictationActive) {
             if (directAudioMode) {
-                val wav = stopAndCaptureAudio()
-                if (wav != null) onAudioCaptured?.invoke(wav)
+                val tail = stopAndCapturePcm()
+                onAudioCaptured?.invoke(tail)
             } else {
                 onCommandRecognized?.invoke(VoiceCommand.STOP)
                 stopListening()
@@ -542,9 +548,15 @@ class VoiceDictationEngine(private val context: Context) {
         /** iOS stops dictation after 30 seconds of silence. */
         const val SILENCE_TIMEOUT_MS = 30_000L
 
-        private const val DIRECT_SAMPLE_RATE = 16_000
-        private const val MIN_PCM_BYTES = DIRECT_SAMPLE_RATE * 2 / 4 // 0.25s minimum
-        private const val MAX_PCM_BYTES = DIRECT_SAMPLE_RATE * 2 * 60 // 60s max
-        private const val VOICE_ACTIVITY_RMS = 380.0
+        const val DIRECT_SAMPLE_RATE = 16_000
+        private const val CHIME_SKIP_FRAMES = 4 // ~160ms
+        private const val MIN_PCM_BYTES = DIRECT_SAMPLE_RATE * 2 / 5 // 0.20s minimum
+        private const val PRE_SPEECH_KEEP_BYTES = DIRECT_SAMPLE_RATE * 2 / 4 // keep 0.25s lead-in
+        private const val MIN_CHUNK_BYTES = DIRECT_SAMPLE_RATE * 2 * 11 / 10 // 1.1s
+        private const val MAX_CHUNK_BYTES = DIRECT_SAMPLE_RATE * 2 * 12 // 12s per background chunk
+        private const val MAX_TOTAL_PCM_BYTES = DIRECT_SAMPLE_RATE * 2 * 90 // 90s max session
+        private const val VOICE_ACTIVITY_RMS = 340.0
+        private const val MIN_VOICED_FRAMES_FOR_CHUNK = 12 // ~0.48s active voice
+        private const val SILENCE_PAUSE_FRAMES = 18 // ~0.72s natural pause
     }
 }

@@ -5,6 +5,7 @@ import org.iosclone.keyboard.i18n.tr
 
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -103,8 +104,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private var currentMode = KeyboardMode.LOWERCASE
     /** True when the user typed a digit/symbol on the NUMERIC/SYMBOL page so Space returns to letters (Gboard style). */
     private var typedOnSymbolPage = false
-    /** Guards Enter-triggered auto-capitalization until the target app finishes applying KEYCODE_ENTER. */
+    /** Guards Enter / period-space auto-capitalization until the target app finishes async IPC updates. */
     private var enterCapitalizeUntilMs = 0L
+    /** Background pre-transcribed phrase jobs started on natural speech pauses during direct audio dictation. */
+    private val pendingAudioChunks = mutableListOf<kotlinx.coroutines.Deferred<String?>>()
 
     /** Whether the current text field is suitable for auto-capitalization (no passwords/URIs/e-mails). */
     private var autoCapEligibleField = false
@@ -311,9 +314,13 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             preferences.dictationEngine
         }
         voiceDictationEngine.useDirectAudioProvider = { canUseDirectGeminiAudio() }
-        voiceDictationEngine.onAudioCaptured = { wavBytes ->
+        voiceDictationEngine.onAudioChunkReady = { pcmChunk ->
+            enqueueBackgroundAudioChunk(pcmChunk)
+        }
+        voiceDictationEngine.onAudioCaptured = { tailPcm ->
+            org.iosclone.keyboard.dictation.DictationTonePlayer.playConfirm(this)
             setDictationUi(false)
-            transcribeAndCommitAudio(wavBytes)
+            finalizeDirectAudioDictation(tailPcm)
         }
         voiceDictationEngine.onUnavailable = { message ->
             setDictationUi(false)
@@ -1014,7 +1021,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             inputVariation == EditorInfo.TYPE_TEXT_VARIATION_PASSWORD ||
             inputVariation == EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
             inputVariation == EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-        autoCapEligibleField = inputClass == EditorInfo.TYPE_CLASS_TEXT && !noCapVariation
+        autoCapEligibleField = (inputClass == EditorInfo.TYPE_CLASS_TEXT || (info != null && inputType == 0)) && !noCapVariation
         fieldNoLearning = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         if (!restarting) fieldIncognitoOff = false
         fieldKind = if (inputClass != EditorInfo.TYPE_CLASS_TEXT) KeyboardLayoutFactory.FIELD_TEXT else when (inputVariation) {
@@ -1104,6 +1111,9 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                 updateNextWordPredictions()
             }
             refreshAutoCapitalization()
+            if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
+                mainHandler.postDelayed({ refreshAutoCapitalization() }, 60L)
+            }
         }
     }
 
@@ -1881,12 +1891,22 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                     dictionaryEngine.onWordCommitted(typed, previousWords = previousWords)
                     learnFromEdit(typed)
                 } else editingFrom = null
+                val prevCharBeforeSpace = textBefore.trimEnd(' ', '\t', '\u00A0', '\u200B').lastOrNull()
                 ic.commitText(" ", 1)
                 applyContextFix()
                 wordBuffer.clear()
                 currentWordTouches.clear()
                 updateNextWordPredictions()
+                if (prevCharBeforeSpace in setOf('.', '!', '?', '…', '‼', '⁇') &&
+                    preferences.autoCapitalizationEnabled && autoCapEligibleField &&
+                    currentMode == KeyboardMode.LOWERCASE
+                ) {
+                    enterCapitalizeUntilMs = android.os.SystemClock.uptimeMillis() + 320L
+                    currentMode = KeyboardMode.UPPERCASE
+                    updateKeyboardLayout()
+                }
                 refreshAutoCapitalization()
+                mainHandler.postDelayed({ refreshAutoCapitalization() }, 80L)
             }
 
             KeyType.RETURN -> {
@@ -1904,14 +1924,14 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                 currentWordTouches.clear()
                 suggestionStripView?.clearSuggestions()
                 // Immediately shift to UPPERCASE on a line break (apps process KEYCODE_ENTER async),
-                // and hold the guard briefly so an early IPC callback can't drop it back to lowercase.
-                if (isLineBreak && preferences.autoCapitalizationEnabled && autoCapEligibleField && currentMode == KeyboardMode.LOWERCASE) {
-                    enterCapitalizeUntilMs = android.os.SystemClock.uptimeMillis() + 320L
+                // even if Enter was tapped from NUMERIC/SYMBOL, and hold the guard briefly against stale IPC reads.
+                if (isLineBreak && preferences.autoCapitalizationEnabled && autoCapEligibleField && currentMode != KeyboardMode.CAPS_LOCK) {
+                    enterCapitalizeUntilMs = android.os.SystemClock.uptimeMillis() + 400L
                     currentMode = KeyboardMode.UPPERCASE
                     updateKeyboardLayout()
                 }
                 keyboardView?.post { refreshAutoCapitalization(); updateNextWordPredictions() }
-                mainHandler.postDelayed({ refreshAutoCapitalization(); updateNextWordPredictions() }, 90L)
+                mainHandler.postDelayed({ refreshAutoCapitalization(); updateNextWordPredictions() }, 100L)
             }
 
             KeyType.DICTATION -> if (keyboardView?.layout?.micIsTools == true) showToolsBar(key) else if (translateKeyOn()) { if (translateActive) endTranslate() else startTranslate() } else toggleDictation()
@@ -2104,7 +2124,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
      */
     private fun isAtSentenceStart(textBefore: String?): Boolean {
         if (textBefore.isNullOrEmpty()) return true
-        val trimmed = textBefore.trimEnd(' ', '\t', '\u00A0')
+        val trimmed = textBefore.trimEnd(' ', '\t', '\u00A0', '\u200B', '\uFEFF')
         // The cursor must sit at a word boundary (text ends in a space or newline); otherwise we are mid-word
         if (trimmed.isEmpty()) return true
         if (trimmed.last() != '\n' && trimmed.last() != '\r' && trimmed.length == textBefore.length) return false
@@ -2489,6 +2509,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             currentWordTouches.clear()
             updateNextWordPredictions()
             refreshAutoCapitalization()
+            mainHandler.postDelayed({ refreshAutoCapitalization() }, 90L)
         }
     }
 
@@ -3342,22 +3363,70 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
-    private fun transcribeAndCommitAudio(wavBytes: ByteArray) {
-        val ic = currentInputConnection ?: return
+    private fun enqueueBackgroundAudioChunk(pcmChunk: ByteArray) {
+        if (pcmChunk.size < 3200) return
+        val apiKey = preferences.geminiApiKey
+        val preferredModel = preferences.geminiModel
+        val romanized = isBenglishVoiceMode()
+        val deferred = translateScope.async(kotlinx.coroutines.Dispatchers.IO) {
+            org.iosclone.keyboard.dictation.RamblerVoiceCleaner.transcribePcm(
+                apiKey = apiKey,
+                preferredModel = preferredModel,
+                pcm16Mono = pcmChunk,
+                romanizedMultilingual = romanized
+            )?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        pendingAudioChunks.add(deferred)
+    }
+
+    private fun cancelPendingAudioChunks() {
+        for (job in pendingAudioChunks) {
+            try { job.cancel() } catch (_: Throwable) {}
+        }
+        pendingAudioChunks.clear()
+    }
+
+    private fun finalizeDirectAudioDictation(tailPcm: ByteArray?) {
+        val ic = currentInputConnection ?: run {
+            cancelPendingAudioChunks()
+            return
+        }
+        val chunks = pendingAudioChunks.toList()
+        pendingAudioChunks.clear()
+        val hasTail = tailPcm != null && tailPcm.size >= 3200
+        if (chunks.isEmpty() && !hasTail) return
+
         val before = try { ic.getTextBeforeCursor(8, 0)?.toString().orEmpty() } catch (_: Exception) { "" }
         val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'“‘/") " " else ""
         val romanized = isBenglishVoiceMode()
+        val apiKey = preferences.geminiApiKey
+        val preferredModel = preferences.geminiModel
+
         suggestionStripView?.setDictationStatus("Transcribing…")
         translateScope.launch {
             try {
-                val transcribed = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.transcribeAudio(
-                    apiKey = preferences.geminiApiKey,
-                    preferredModel = preferences.geminiModel,
-                    wavBytes = wavBytes,
-                    romanizedMultilingual = romanized
-                )?.trim()
-                if (!transcribed.isNullOrEmpty()) {
-                    (currentInputConnection ?: ic).commitText(leadingSpace + transcribed, 1)
+                val tailDeferred = if (hasTail && tailPcm != null) {
+                    async(kotlinx.coroutines.Dispatchers.IO) {
+                        org.iosclone.keyboard.dictation.RamblerVoiceCleaner.transcribePcm(
+                            apiKey = apiKey,
+                            preferredModel = preferredModel,
+                            pcm16Mono = tailPcm,
+                            romanizedMultilingual = romanized
+                        )?.trim()?.takeIf { it.isNotEmpty() }
+                    }
+                } else null
+
+                val pieces = mutableListOf<String>()
+                for (c in chunks) {
+                    val part = try { c.await() } catch (_: Throwable) { null }
+                    if (!part.isNullOrBlank()) pieces.add(part)
+                }
+                val tailPart = try { tailDeferred?.await() } catch (_: Throwable) { null }
+                if (!tailPart.isNullOrBlank()) pieces.add(tailPart)
+
+                val combined = pieces.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+                if (combined.isNotEmpty()) {
+                    (currentInputConnection ?: ic).commitText(leadingSpace + combined, 1)
                 }
             } finally {
                 if (!voiceDictationEngine.isDictationActive) {
@@ -3369,14 +3438,13 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
-    /** Tick (✓) tapped: stop mic, close glow smoothly, then transcribe audio or commit spoken buffer. */
+    /** Tick (✓) tapped: play close bell, stop mic, close glow smoothly, then join pre-transcribed + tail audio. */
     private fun confirmDictation() {
+        org.iosclone.keyboard.dictation.DictationTonePlayer.playConfirm(this)
         if (voiceDictationEngine.isDirectAudioActive()) {
-            val wavBytes = voiceDictationEngine.stopAndCaptureAudio()
+            val tailPcm = voiceDictationEngine.stopAndCapturePcm()
             setDictationUi(false)
-            if (wavBytes != null) {
-                transcribeAndCommitAudio(wavBytes)
-            }
+            finalizeDirectAudioDictation(tailPcm)
             return
         }
         val raw = drainDictationBuffer()
@@ -3389,8 +3457,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
-    /** Cross (✕) tapped: discard all spoken dictation text & smoothly close Rambler glow. */
+    /** Cross (✕) tapped: play close tone, discard all spoken/pending audio & smoothly close Rambler glow. */
     private fun cancelDictation() {
+        org.iosclone.keyboard.dictation.DictationTonePlayer.playCancel(this)
+        cancelPendingAudioChunks()
         dictationBuffer.clear()
         lastDictationPartial = ""
         liveDictation.clearLive()
@@ -3464,13 +3534,21 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     private fun startDictation() {
         showMainKeyboard()
+        cancelPendingAudioChunks()
         dictationBuffer.clear()
         lastDictationPartial = ""
         val benglish = isBenglishVoiceMode()
         voiceDictationEngine.preferGoogleInAuto = benglish
+        val willUseDirect = canUseDirectGeminiAudio()
+        if (willUseDirect) {
+            org.iosclone.keyboard.dictation.RamblerVoiceCleaner.warmupConnection()
+        }
         val listenLocale = if (benglish) "bn-IN" else currentLanguage.localeCode.replace('_', '-')
         voiceDictationEngine.startListening(listenLocale)
         if (voiceDictationEngine.isDictationActive) {
+            if (voiceDictationEngine.isDirectAudioActive()) {
+                org.iosclone.keyboard.dictation.DictationTonePlayer.playStart(this)
+            }
             setDictationUi(true)
         }
     }
