@@ -49,11 +49,33 @@ object BengaliTransliterator {
         val n = text.length
         while (i < n) {
             val ch = text[i]
-            digits[ch]?.let { out.append(it); i++; continue }
-            if (ch == '।') { out.append('.'); i++; continue }
-            vowels[ch]?.let { out.append(it); i++; continue }
-            matras[ch]?.let { out.append(it); i++; continue }
-            if (ch == HASANTA || ch == '\u09BC') { i++; continue }
+            val digit = digits[ch]
+            if (digit != null) {
+                out.append(digit)
+                i++
+                continue
+            }
+            if (ch == '।') {
+                out.append('.')
+                i++
+                continue
+            }
+            val vowel = vowels[ch]
+            if (vowel != null) {
+                out.append(vowel)
+                i++
+                continue
+            }
+            val matra = matras[ch]
+            if (matra != null) {
+                out.append(matra)
+                i++
+                continue
+            }
+            if (ch == HASANTA || ch == '\u09BC') {
+                i++
+                continue
+            }
             val cons = consonants[ch]
             if (cons != null) {
                 // Conjunct ক্ষ (k+hasanta+sh) -> kh at word start, kkh mid-word
@@ -62,39 +84,46 @@ object BengaliTransliterator {
                     val midWord = prev in consonants || prev in matras || prev in vowels
                     out.append(if (midWord) "kkh" else "kh")
                     i += 3
-                    if (i < n && text[i] in matras) {
-                        out.append(matras[text[i]])
-                        i++
+                    if (i < n) {
+                        val nextMatra = matras[text[i]]
+                        if (nextMatra != null) {
+                            out.append(nextMatra)
+                            i++
+                        }
                     }
                     continue
                 }
                 out.append(cons)
                 val nxt = if (i + 1 < n) text[i + 1] else '\u0000'
-                when {
-                    nxt in matras -> {
-                        out.append(matras[nxt])
+                val nxtMatra = matras[nxt]
+                if (nxtMatra != null) {
+                    out.append(nxtMatra)
+                    i += 2
+                } else if (nxt == HASANTA) {
+                    if (i + 2 < n && text[i + 2] == 'য') {
+                        val nxt3 = if (i + 3 < n) text[i + 3] else '\u0000'
+                        if (nxt3 == 'া') {
+                            out.append('a')
+                            i += 4
+                        } else {
+                            out.append('y')
+                            i += 3
+                        }
+                    } else {
                         i += 2
                     }
-                    nxt == HASANTA -> {
-                        if (i + 2 < n && text[i + 2] == 'য') {
-                            val nxt3 = if (i + 3 < n) text[i + 3] else '\u0000'
-                            if (nxt3 == 'া') { out.append('a'); i += 4 }
-                            else { out.append('y'); i += 3 }
-                        } else {
-                            i += 2
+                } else {
+                    val prev = if (i > 0) text[i - 1] else ' '
+                    val atWordStart = i == 0 || prev.isWhitespace() || prev in ".,!?;:।-()\"'"
+                    val isEnd = nxt == '\u0000' || nxt.isWhitespace() || nxt in ".,!?;:।-()\"'"
+                    val noInherent = ch == 'ং' || ch == 'ঃ' || ch == 'ঁ' || ch == 'ৎ' || ch == '\u09DF'
+                    if (!isEnd && !noInherent && nxt in consonants) {
+                        val nxt2 = if (i + 2 < n) text[i + 2] else '\u0000'
+                        if (nxt2 != HASANTA && (atWordStart || nxt2 !in matras)) {
+                            out.append('o')
                         }
                     }
-                    else -> {
-                        val prev = if (i > 0) text[i - 1] else ' '
-                        val atWordStart = i == 0 || prev.isWhitespace() || prev in ".,!?;:।-()\"'"
-                        val isEnd = nxt == '\u0000' || nxt.isWhitespace() || nxt in ".,!?;:।-()\"'"
-                        val noInherent = ch == 'ং' || ch == 'ঃ' || ch == 'ঁ' || ch == 'ৎ' || ch == '\u09DF'
-                        if (!isEnd && !noInherent && nxt in consonants) {
-                            val nxt2 = if (i + 2 < n) text[i + 2] else '\u0000'
-                            if (nxt2 != HASANTA && (atWordStart || nxt2 !in matras)) out.append('o')
-                        }
-                        i++
-                    }
+                    i++
                 }
                 continue
             }

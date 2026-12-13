@@ -7,13 +7,18 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Rambler-style AI voice dictation cleaner using the configured Gemini API key.
- * Supports both clean English polishing and natural Romanized Benglish (e.g. "ami khaini")
- * conversion from Bengali/mixed speech, with automatic model & local phonetic fallback.
+ * Minimizes thinking latency on reasoning models (e.g. Gemini 2.5 / 3 / 4),
+ * skips internal thought parts, and supports natural Romanized Benglish output.
  */
 object RamblerVoiceCleaner {
+
+    private enum class ThinkStyle { BUDGET_ZERO, LEVEL_MINIMAL, NONE }
+
+    private val modelThinkCache = ConcurrentHashMap<String, ThinkStyle>()
 
     suspend fun clean(
         apiKey: String,
@@ -37,7 +42,7 @@ object RamblerVoiceCleaner {
 
         val prompt = if (benglishMode) {
             """
-            You are a smart voice-typing assistant for an Indian Bengali user who types in English and Romanized Bengali (Benglish, using ONLY English/Latin letters).
+            You are a fast voice-typing assistant for an Indian Bengali user who types in English and Romanized Bengali (Benglish, using ONLY English/Latin letters).
             Task:
             1. If the dictated text is Bengali or mixed Bengali+English (even if transcribed in Bengali script), write it in natural, everyday Romanized Benglish using ONLY Latin/English letters (for example: "আমি খাইনি" -> "Ami khaini", "কাল অফিসে মিটিং আছে" -> "Kal office e meeting ache", "হ্যালো কেমন আছো" -> "Hello, kemon acho?").
             2. If the user actually spoke English words (even if the recognizer wrote them in Bengali script like "হ্যালো হাউ আর ইউ"), write them in proper English ("Hello, how are you?").
@@ -57,12 +62,12 @@ object RamblerVoiceCleaner {
             """.trimIndent()
         }
 
-        val candidates = listOf(model.trim(), "gemini-2.5-flash")
+        val candidates = listOf(model.trim(), "gemini-2.5-flash-lite", "gemini-2.5-flash")
             .filter { it.isNotBlank() }
             .distinct()
 
         for (candidateModel in candidates) {
-            val cleaned = requestGemini(apiKey, candidateModel, prompt)
+            val cleaned = requestGeminiFast(apiKey, candidateModel, prompt)
             if (!cleaned.isNullOrBlank()) {
                 val finalOut = if (benglishMode && BengaliTransliterator.containsBengali(cleaned)) {
                     BengaliTransliterator.toBenglish(cleaned)
@@ -78,15 +83,50 @@ object RamblerVoiceCleaner {
         leadingSpace + fallbackText
     }
 
-    private fun requestGemini(apiKey: String, model: String, prompt: String): String? {
+    private fun requestGeminiFast(apiKey: String, model: String, prompt: String): String? {
+        val cached = modelThinkCache[model]
+        val styles = if (cached != null) listOf(cached) else listOf(
+            ThinkStyle.BUDGET_ZERO,
+            ThinkStyle.LEVEL_MINIMAL,
+            ThinkStyle.NONE
+        )
+        for (style in styles) {
+            val (code, text, errBody) = executeOnce(apiKey, model, prompt, style)
+            if (code in 200..299 && !text.isNullOrBlank()) {
+                modelThinkCache[model] = style
+                return text
+            }
+            val isThinkingRejected = code == 400 && (
+                errBody.contains("thinking", ignoreCase = true) ||
+                errBody.contains("budget", ignoreCase = true) ||
+                errBody.contains("level", ignoreCase = true)
+            )
+            if (!isThinkingRejected) return null
+        }
+        return null
+    }
+
+    private fun executeOnce(apiKey: String, model: String, prompt: String, style: ThinkStyle): Triple<Int, String?, String> {
+        var conn: HttpURLConnection? = null
         return try {
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 4500
-                readTimeout = 7500
+                connectTimeout = 8000
+                readTimeout = 20000
                 doOutput = true
+                setRequestProperty("x-goog-api-key", apiKey)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+
+            val genConfig = JSONObject().apply {
+                put("temperature", 0.1)
+                put("maxOutputTokens", 512)
+                when (style) {
+                    ThinkStyle.BUDGET_ZERO -> put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    ThinkStyle.LEVEL_MINIMAL -> put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
+                    ThinkStyle.NONE -> {}
+                }
             }
 
             val body = JSONObject().apply {
@@ -95,36 +135,48 @@ object RamblerVoiceCleaner {
                         put("text", prompt)
                     }))
                 }))
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.1)
-                    put("maxOutputTokens", 512)
-                })
+                put("generationConfig", genConfig)
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
 
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return null
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = try {
+                    (conn.errorStream ?: conn.inputStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                } catch (_: Throwable) { "" }
+                return Triple(code, null, err)
             }
 
             val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            conn.disconnect()
-
-            val json = JSONObject(response)
-            json.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                ?.trim()
-                ?.removePrefix("\"")
-                ?.removeSuffix("\"")
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
+            val extracted = extractNonThoughtText(response)
+            Triple(code, extracted, "")
         } catch (_: Throwable) {
-            null
+            Triple(-1, null, "")
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
+    }
+
+    private fun extractNonThoughtText(response: String): String? {
+        val json = JSONObject(response)
+        val parts = json.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val t = part.optString("text", "")
+            if (t.isNotEmpty()) sb.append(t)
+        }
+        return sb.toString()
+            .trim()
+            .removePrefix("\"")
+            .removeSuffix("\"")
+            .trim()
+            .takeIf { it.isNotBlank() }
     }
 }

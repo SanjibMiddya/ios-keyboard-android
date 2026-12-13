@@ -848,6 +848,27 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         }
     }
 
+    private val BROWSER_BLUR_PACKAGES = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.chrome.canary",
+        "org.mozilla.firefox",
+        "org.mozilla.fenix",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.opera.browser",
+        "com.opera.mini.native",
+        "com.sec.android.app.sbrowser",
+        "com.vivaldi.browser",
+        "com.duckduckgo.mobile.android",
+        "mark.via.gp",
+        "com.kiwibrowser.browser",
+        "com.mi.globalbrowser",
+        "com.android.browser",
+        "com.UCMobile.intl"
+    )
+
     private fun isWhatsAppSearchField(info: EditorInfo): Boolean {
         val pkg = info.packageName.orEmpty()
         if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return false

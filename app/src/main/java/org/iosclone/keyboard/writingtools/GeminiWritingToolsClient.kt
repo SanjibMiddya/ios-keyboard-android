@@ -213,69 +213,112 @@ class GeminiWritingToolsClient(private val context: Context) {
         return content
     }
 
+    private enum class ThinkStyle { BUDGET_ZERO, LEVEL_MINIMAL, NONE }
+
+    private val modelThinkCache = java.util.concurrent.ConcurrentHashMap<String, ThinkStyle>()
+
     private fun callGeminiApi(apiKey: String, model: String, prompt: String): String {
-        val endpoint = "$baseUrl/v1beta/models/$model:generateContent"
-        val url = URL(endpoint)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            // Key in a header, not the URL (keeps it out of proxy / server logs).
-            setRequestProperty("x-goog-api-key", apiKey)
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            connectTimeout = 12000
-            readTimeout = 20000
-            doInput = true
-            doOutput = true
-        }
+        // Reasoning/thinking models (e.g. Gemini 2.5 / 3 / 4) default to long internal thinking
+        // that easily exceeds mobile timeouts for short Writing Tools tasks (Proofread/Rewrite).
+        // Request minimal/zero thinking first, automatically caching what the model accepts.
+        val cached = modelThinkCache[model]
+        val styles = if (cached != null) listOf(cached) else listOf(
+            ThinkStyle.BUDGET_ZERO,
+            ThinkStyle.LEVEL_MINIMAL,
+            ThinkStyle.NONE
+        )
 
-        val requestJson = JSONObject().apply {
-            val contentsArray = JSONArray()
-            val contentObj = JSONObject().apply {
-                val partsArray = JSONArray()
-                partsArray.put(JSONObject().apply { put("text", prompt) })
-                put("parts", partsArray)
+        var lastError: RuntimeException? = null
+        for (style in styles) {
+            val endpoint = "$baseUrl/v1beta/models/$model:generateContent"
+            val url = URL(endpoint)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                // Key in a header, not the URL (keeps it out of proxy / server logs).
+                setRequestProperty("x-goog-api-key", apiKey)
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                connectTimeout = 12000
+                readTimeout = 45000
+                doInput = true
+                doOutput = true
             }
-            contentsArray.put(contentObj)
-            put("contents", contentsArray)
 
-            val genConfig = JSONObject().apply {
-                put("temperature", 0.3)
-                put("maxOutputTokens", 2048)
-            }
-            put("generationConfig", genConfig)
-        }
-
-        OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
-            writer.write(requestJson.toString())
-            writer.flush()
-        }
-
-        val responseCode = conn.responseCode
-        if (responseCode == HttpURLConnection.HTTP_OK) {
-            val responseText = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
-            val root = JSONObject(responseText)
-            val candidates = root.optJSONArray("candidates")
-            if (candidates != null && candidates.length() > 0) {
-                val firstCandidate = candidates.getJSONObject(0)
-                val content = firstCandidate.optJSONObject("content")
-                val parts = content?.optJSONArray("parts")
-                if (parts != null && parts.length() > 0) {
-                    return parts.getJSONObject(0).optString("text", "")
+            val requestJson = JSONObject().apply {
+                val contentsArray = JSONArray()
+                val contentObj = JSONObject().apply {
+                    val partsArray = JSONArray()
+                    partsArray.put(JSONObject().apply { put("text", prompt) })
+                    put("parts", partsArray)
                 }
-            }
-            return ""
-        } else {
-            val errorBody = try {
-                BufferedReader(InputStreamReader(conn.errorStream ?: conn.inputStream, "UTF-8")).use { it.readText() }
-            } catch (_: Exception) { "" }
+                contentsArray.put(contentObj)
+                put("contents", contentsArray)
 
-            val errorMsg = when {
-                errorBody.contains("API_KEY_INVALID") || responseCode == 401 || responseCode == 403 -> "Invalid Gemini API Key (HTTP $responseCode). Please verify your key."
-                responseCode == 429 || errorBody.contains("RESOURCE_EXHAUSTED") -> "Gemini rate limit exceeded. Please wait a moment."
-                responseCode == 404 -> "Model $model not found (HTTP 404)."
-                else -> "Gemini request failed (HTTP $responseCode): $errorBody"
+                val genConfig = JSONObject().apply {
+                    put("temperature", 0.3)
+                    put("maxOutputTokens", 2048)
+                    when (style) {
+                        ThinkStyle.BUDGET_ZERO -> put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        ThinkStyle.LEVEL_MINIMAL -> put("thinkingConfig", JSONObject().put("thinkingLevel", "minimal"))
+                        ThinkStyle.NONE -> {}
+                    }
+                }
+                put("generationConfig", genConfig)
             }
-            throw RuntimeException(errorMsg)
+
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                writer.write(requestJson.toString())
+                writer.flush()
+            }
+
+            val responseCode = conn.responseCode
+            if (responseCode == HttpURLConnection.HTTP_OK) {
+                modelThinkCache[model] = style
+                val responseText = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val root = JSONObject(responseText)
+                val candidates = root.optJSONArray("candidates")
+                if (candidates != null && candidates.length() > 0) {
+                    val firstCandidate = candidates.getJSONObject(0)
+                    val content = firstCandidate.optJSONObject("content")
+                    val parts = content?.optJSONArray("parts")
+                    if (parts != null && parts.length() > 0) {
+                        val sb = StringBuilder()
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            // Skip internal thought parts emitted by reasoning models
+                            if (part.optBoolean("thought", false)) continue
+                            val partText = part.optString("text", "")
+                            if (partText.isNotEmpty()) sb.append(partText)
+                        }
+                        if (sb.isNotEmpty()) return sb.toString()
+                        return parts.getJSONObject(0).optString("text", "")
+                    }
+                }
+                return ""
+            } else {
+                val errorBody = try {
+                    BufferedReader(InputStreamReader(conn.errorStream ?: conn.inputStream, "UTF-8")).use { it.readText() }
+                } catch (_: Exception) { "" }
+
+                val isThinkingUnsupported = responseCode == 400 && (
+                    errorBody.contains("thinking", ignoreCase = true) ||
+                    errorBody.contains("budget", ignoreCase = true) ||
+                    errorBody.contains("level", ignoreCase = true)
+                )
+                if (isThinkingUnsupported && style != ThinkStyle.NONE) {
+                    continue
+                }
+
+                val errorMsg = when {
+                    errorBody.contains("API_KEY_INVALID") || responseCode == 401 || responseCode == 403 -> "Invalid Gemini API Key (HTTP $responseCode). Please verify your key."
+                    responseCode == 429 || errorBody.contains("RESOURCE_EXHAUSTED") -> "Gemini rate limit exceeded. Please wait a moment."
+                    responseCode == 404 -> "Model $model not found (HTTP 404)."
+                    else -> "Gemini request failed (HTTP $responseCode): $errorBody"
+                }
+                lastError = RuntimeException(errorMsg)
+                throw lastError
+            }
         }
+        throw lastError ?: RuntimeException("Gemini request failed")
     }
 
     private fun buildPrompt(task: WritingToolsTask, text: String, instruction: String): String {
