@@ -1,5 +1,6 @@
 package org.iosclone.keyboard.dictation
 
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -10,9 +11,9 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Rambler-style AI voice dictation cleaner using the configured Gemini API key.
- * Minimizes thinking latency on reasoning models (e.g. Gemini 2.5 / 3 / 4),
- * skips internal thought parts, and supports natural Romanized Benglish output.
+ * Ultra-fast Rambler AI voice dictation engine using Gemini Multimodal (direct WAV audio)
+ * and text cleanup. Always prioritizes ultra-fast Flash-Lite models with thinkingBudget=0
+ * (instead of slow reasoning models chosen for Writing Tools) so dictation finishes in ~1-2s.
  */
 object RamblerVoiceCleaner {
 
@@ -20,6 +21,71 @@ object RamblerVoiceCleaner {
 
     private val modelThinkCache = ConcurrentHashMap<String, ThinkStyle>()
 
+    /** Ultra-fast models prioritized specifically for low-latency voice dictation. */
+    private val FAST_DICTATION_MODELS = listOf(
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-2.5-flash"
+    )
+
+    /**
+     * Transcribes recorded 16kHz WAV audio directly via Gemini multimodal API.
+     * Accurately preserves code-switching across multiple languages in the same sentence
+     * (English, Bengali -> natural Benglish, Hindi -> natural Hinglish, etc.) in Latin script.
+     */
+    suspend fun transcribeAudio(
+        apiKey: String,
+        preferredModel: String,
+        wavBytes: ByteArray,
+        romanizedMultilingual: Boolean = true
+    ): String? = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() || wavBytes.size <= 44) return@withContext null
+
+        val prompt = if (romanizedMultilingual) {
+            """
+            Transcribe this voice recording verbatim into clean, natural text using ONLY Latin/English letters (NO Bengali, Devanagari, or other non-Latin scripts).
+            Strict rules:
+            1. Preserve exact code-switching across ALL languages spoken in the same sentence (English, Bengali, Hindi, or any other language):
+               - Write English words in exact standard English spelling.
+               - Write Bengali words in natural everyday Romanized Benglish (e.g. "Ami ajke office e jabo na, kal meeting ache").
+               - Write Hindi words in natural everyday Romanized Hinglish (e.g. "Bhai kya haal hai, kal milte hain").
+               - Write any other language's words in natural Romanized spelling.
+               - NEVER translate between languages and NEVER force English/Hindi words into Bengali spelling.
+            2. Remove filler sounds (um, uh, ah, er) and add natural punctuation and capitalization.
+            3. If the audio is silent or contains only background noise with no speech, return an empty string.
+            4. Return ONLY the final transcribed text with no quotes, no prefixes, and no explanations.
+            """.trimIndent()
+        } else {
+            """
+            Transcribe this voice recording accurately in whatever language(s) are spoken.
+            Remove filler words (um, uh, ah, er) and fix natural punctuation and capitalization.
+            If the audio is silent or only background noise with no speech, return an empty string.
+            Return ONLY the final transcribed text with no quotes, no prefixes, and no explanations.
+            """.trimIndent()
+        }
+
+        val audioBase64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val candidates = (FAST_DICTATION_MODELS + listOf(preferredModel.trim()))
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        for (candidateModel in candidates) {
+            val result = requestGeminiFast(apiKey, candidateModel, prompt, audioBase64)
+            if (result != null) {
+                val cleaned = result.trim()
+                if (cleaned.isEmpty()) return@withContext ""
+                return@withContext if (romanizedMultilingual && BengaliTransliterator.containsBengali(cleaned)) {
+                    BengaliTransliterator.toBenglish(cleaned)
+                } else {
+                    cleaned
+                }
+            }
+        }
+        null
+    }
+
+    /** Text-only cleanup fallback when SpeechRecognizer was used instead of direct audio. */
     suspend fun clean(
         apiKey: String,
         model: String,
@@ -42,32 +108,29 @@ object RamblerVoiceCleaner {
 
         val prompt = if (benglishMode) {
             """
-            You are a fast voice-typing assistant for an Indian Bengali user who types in English and Romanized Bengali (Benglish, using ONLY English/Latin letters).
-            Task:
-            1. If the dictated text is Bengali or mixed Bengali+English (even if transcribed in Bengali script), write it in natural, everyday Romanized Benglish using ONLY Latin/English letters (for example: "আমি খাইনি" -> "Ami khaini", "কাল অফিসে মিটিং আছে" -> "Kal office e meeting ache", "হ্যালো কেমন আছো" -> "Hello, kemon acho?").
-            2. If the user actually spoke English words (even if the recognizer wrote them in Bengali script like "হ্যালো হাউ আর ইউ"), write them in proper English ("Hello, how are you?").
-            3. Remove filler words (um, uh, er) and fix obvious punctuation/capitalization.
-            4. Return ONLY the final text — no quotes, no explanation, no Bengali script characters.
+            Clean up this voice-dictated text using ONLY Latin/English letters.
+            Keep English words in exact English, Bengali words in natural Romanized Benglish (e.g. "Ami khaini"), and Hindi words in natural Hinglish.
+            Remove filler words (um, uh, er) and fix punctuation/capitalization. Return ONLY the final text.
 
-            Dictated text:
+            Text:
             $trimmed
             """.trimIndent()
         } else {
             """
-            Clean up this voice-dictated text: remove filler words (um, uh, ah, er, you know), fix punctuation, capitalization, and obvious speech-to-text grammar mistakes.
-            Keep the exact same language, tone, and meaning. Do not add explanations, quotes, or markdown. Return ONLY the cleaned text.
+            Clean up this voice-dictated text: remove filler words (um, uh, ah, er), fix punctuation, capitalization, and grammar mistakes.
+            Keep the exact same language and meaning. Return ONLY the cleaned text.
 
             Text:
             $trimmed
             """.trimIndent()
         }
 
-        val candidates = listOf(model.trim(), "gemini-2.5-flash-lite", "gemini-2.5-flash")
+        val candidates = (FAST_DICTATION_MODELS + listOf(model.trim()))
             .filter { it.isNotBlank() }
             .distinct()
 
         for (candidateModel in candidates) {
-            val cleaned = requestGeminiFast(apiKey, candidateModel, prompt)
+            val cleaned = requestGeminiFast(apiKey, candidateModel, prompt, audioBase64 = null)
             if (!cleaned.isNullOrBlank()) {
                 val finalOut = if (benglishMode && BengaliTransliterator.containsBengali(cleaned)) {
                     BengaliTransliterator.toBenglish(cleaned)
@@ -83,7 +146,12 @@ object RamblerVoiceCleaner {
         leadingSpace + fallbackText
     }
 
-    private fun requestGeminiFast(apiKey: String, model: String, prompt: String): String? {
+    private fun requestGeminiFast(
+        apiKey: String,
+        model: String,
+        prompt: String,
+        audioBase64: String?
+    ): String? {
         val cached = modelThinkCache[model]
         val styles = if (cached != null) listOf(cached) else listOf(
             ThinkStyle.BUDGET_ZERO,
@@ -91,8 +159,8 @@ object RamblerVoiceCleaner {
             ThinkStyle.NONE
         )
         for (style in styles) {
-            val (code, text, errBody) = executeOnce(apiKey, model, prompt, style)
-            if (code in 200..299 && !text.isNullOrBlank()) {
+            val (code, text, errBody) = executeOnce(apiKey, model, prompt, audioBase64, style)
+            if (code in 200..299 && text != null) {
                 modelThinkCache[model] = style
                 return text
             }
@@ -106,18 +174,35 @@ object RamblerVoiceCleaner {
         return null
     }
 
-    private fun executeOnce(apiKey: String, model: String, prompt: String, style: ThinkStyle): Triple<Int, String?, String> {
+    private fun executeOnce(
+        apiKey: String,
+        model: String,
+        prompt: String,
+        audioBase64: String?,
+        style: ThinkStyle
+    ): Triple<Int, String?, String> {
         var conn: HttpURLConnection? = null
         return try {
             val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8000
-                readTimeout = 20000
+                connectTimeout = 6000
+                readTimeout = 15000
                 doOutput = true
                 setRequestProperty("x-goog-api-key", apiKey)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
+
+            val parts = JSONArray()
+            if (audioBase64 != null) {
+                parts.put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "audio/wav")
+                        put("data", audioBase64)
+                    })
+                })
+            }
+            parts.put(JSONObject().put("text", prompt))
 
             val genConfig = JSONObject().apply {
                 put("temperature", 0.1)
@@ -130,11 +215,7 @@ object RamblerVoiceCleaner {
             }
 
             val body = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().apply {
-                        put("text", prompt)
-                    }))
-                }))
+                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
                 put("generationConfig", genConfig)
             }
 
@@ -158,13 +239,13 @@ object RamblerVoiceCleaner {
         }
     }
 
-    private fun extractNonThoughtText(response: String): String? {
+    private fun extractNonThoughtText(response: String): String {
         val json = JSONObject(response)
         val parts = json.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
-            ?: return null
+            ?: return ""
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
@@ -177,6 +258,5 @@ object RamblerVoiceCleaner {
             .removePrefix("\"")
             .removeSuffix("\"")
             .trim()
-            .takeIf { it.isNotBlank() }
     }
 }

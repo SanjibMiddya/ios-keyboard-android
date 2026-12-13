@@ -101,6 +101,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
     // State
     private var currentMode = KeyboardMode.LOWERCASE
+    /** True when the user typed a digit/symbol on the NUMERIC/SYMBOL page so Space returns to letters (Gboard style). */
+    private var typedOnSymbolPage = false
+    /** Guards Enter-triggered auto-capitalization until the target app finishes applying KEYCODE_ENTER. */
+    private var enterCapitalizeUntilMs = 0L
 
     /** Whether the current text field is suitable for auto-capitalization (no passwords/URIs/e-mails). */
     private var autoCapEligibleField = false
@@ -305,6 +309,11 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         voiceDictationEngine.enginePreference = {
             org.iosclone.keyboard.dictation.VoskModels.preferHighAccuracy = preferences.voskHighAccuracy
             preferences.dictationEngine
+        }
+        voiceDictationEngine.useDirectAudioProvider = { canUseDirectGeminiAudio() }
+        voiceDictationEngine.onAudioCaptured = { wavBytes ->
+            setDictationUi(false)
+            transcribeAndCommitAudio(wavBytes)
         }
         voiceDictationEngine.onUnavailable = { message ->
             setDictationUi(false)
@@ -1854,10 +1863,11 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                 spaceFollowedWord = !lastKeyWasSpace && (wordBuffer.isNotEmpty() || spaceBefore.lastOrNull()?.isLetterOrDigit() == true)
                 lastSpacePressTime = now
                 lastKeyWasSpace = true
-                // iOS: a space after punctuation typed on the 123 / #+= page goes back to letters
-                // (after digits it stays, for "10 20 30").
+                // Gboard style: pressing Space after typing any number or symbol on the 123 / #+= page
+                // returns straight to the letters page (and auto-capitalizes if punctuation ended a sentence).
                 if ((currentMode == KeyboardMode.NUMERIC || currentMode == KeyboardMode.SYMBOL) &&
-                    spaceBefore.lastOrNull()?.let { !it.isDigit() && !it.isWhitespace() } == true) {
+                    (typedOnSymbolPage || spaceBefore.lastOrNull()?.let { !it.isWhitespace() } == true)) {
+                    typedOnSymbolPage = false
                     currentMode = KeyboardMode.LOWERCASE
                     updateKeyboardLayout()
                 }
@@ -1881,8 +1891,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
 
             KeyType.RETURN -> {
                 lastKeyWasSpace = false
+                typedOnSymbolPage = false
                 autocorrectPendingWord("")
-                if (returnActionId != EditorInfo.IME_ACTION_NONE && returnActionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
+                val isLineBreak = returnActionId == EditorInfo.IME_ACTION_NONE || returnActionId == EditorInfo.IME_ACTION_UNSPECIFIED
+                if (!isLineBreak) {
                     ic.performEditorAction(returnActionId)
                 } else {
                     ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
@@ -1891,9 +1903,15 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
                 wordBuffer.clear()
                 currentWordTouches.clear()
                 suggestionStripView?.clearSuggestions()
-                // New line (or the field sent and cleared): sentence-start predictions, like iOS,
-                // once the app has applied the Enter.
+                // Immediately shift to UPPERCASE on a line break (apps process KEYCODE_ENTER async),
+                // and hold the guard briefly so an early IPC callback can't drop it back to lowercase.
+                if (isLineBreak && preferences.autoCapitalizationEnabled && autoCapEligibleField && currentMode == KeyboardMode.LOWERCASE) {
+                    enterCapitalizeUntilMs = android.os.SystemClock.uptimeMillis() + 320L
+                    currentMode = KeyboardMode.UPPERCASE
+                    updateKeyboardLayout()
+                }
                 keyboardView?.post { refreshAutoCapitalization(); updateNextWordPredictions() }
+                mainHandler.postDelayed({ refreshAutoCapitalization(); updateNextWordPredictions() }, 90L)
             }
 
             KeyType.DICTATION -> if (keyboardView?.layout?.micIsTools == true) showToolsBar(key) else if (translateKeyOn()) { if (translateActive) endTranslate() else startTranslate() } else toggleDictation()
@@ -1903,6 +1921,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onText(text: String, touchX: Float, touchY: Float) {
+        enterCapitalizeUntilMs = 0L
+        if ((currentMode == KeyboardMode.NUMERIC || currentMode == KeyboardMode.SYMBOL) && text.any { !it.isWhitespace() }) {
+            typedOnSymbolPage = true
+        }
         lastGlideWord = null
         cursorWordFix = null
         if (wtDescribeActive) {
@@ -2082,10 +2104,10 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
      */
     private fun isAtSentenceStart(textBefore: String?): Boolean {
         if (textBefore.isNullOrEmpty()) return true
-        val trimmed = textBefore.trimEnd(' ')
+        val trimmed = textBefore.trimEnd(' ', '\t', '\u00A0')
         // The cursor must sit at a word boundary (text ends in a space or newline); otherwise we are mid-word
         if (trimmed.isEmpty()) return true
-        if (trimmed.last() != '\n' && trimmed.length == textBefore.length) return false
+        if (trimmed.last() != '\n' && trimmed.last() != '\r' && trimmed.length == textBefore.length) return false
         var i = trimmed.length - 1
         // Skip trailing closing quotes and brackets so `."` or `?)` still count as sentence ends
         while (i >= 0 && (trimmed[i] == '"' || trimmed[i] == '“' || trimmed[i] == '”' ||
@@ -2094,7 +2116,7 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
         ) i--
         if (i < 0) return false
         val c = trimmed[i]
-        if (c == '\n') return true
+        if (c == '\n' || c == '\r') return true
         if (c == '!' || c == '?' || c == '…' || c == '‼' || c == '⁇') return true
         if (c == '.') {
             // Heuristic abbreviation guard: ".<letter>." (z.B., e.g.) or single-letter "b."
@@ -2124,6 +2146,13 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
             }
         )
         val newMode = if (shouldCap) KeyboardMode.UPPERCASE else KeyboardMode.LOWERCASE
+        // Don't prematurely clear Enter auto-cap before the app finishes inserting '
+'.
+        if (newMode == KeyboardMode.LOWERCASE && currentMode == KeyboardMode.UPPERCASE &&
+            android.os.SystemClock.uptimeMillis() < enterCapitalizeUntilMs
+        ) {
+            return
+        }
         if (newMode != currentMode) {
             currentMode = newMode
             updateKeyboardLayout()
@@ -2131,6 +2160,8 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     }
 
     override fun onModeChange(mode: KeyboardMode) {
+        enterCapitalizeUntilMs = 0L
+        if (mode != KeyboardMode.NUMERIC && mode != KeyboardMode.SYMBOL) typedOnSymbolPage = false
         currentMode = mode
         updateKeyboardLayout()
     }
@@ -3294,8 +3325,61 @@ class IOSInputMethodService : InputMethodService(), KeyboardActionListener {
     private fun isBenglishVoiceMode(): Boolean =
         preferences.benglishVoiceEnabled && currentLanguage.localeCode.startsWith("en")
 
-    /** Tick (✓) tapped: stop mic, close glow smoothly, then commit spoken buffer (with Gemini Benglish/cleanup if enabled). */
+    private fun canUseDirectGeminiAudio(): Boolean {
+        if (preferences.aiProvider != "gemini" || preferences.geminiApiKey.isBlank()) return false
+        if (preferences.dictationEngine == org.iosclone.keyboard.dictation.VoiceDictationEngine.Engine.OFFLINE) return false
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun transcribeAndCommitAudio(wavBytes: ByteArray) {
+        val ic = currentInputConnection ?: return
+        val before = try { ic.getTextBeforeCursor(8, 0)?.toString().orEmpty() } catch (_: Exception) { "" }
+        val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'“‘/") " " else ""
+        val romanized = isBenglishVoiceMode()
+        suggestionStripView?.setDictationStatus("Transcribing…")
+        translateScope.launch {
+            try {
+                val transcribed = org.iosclone.keyboard.dictation.RamblerVoiceCleaner.transcribeAudio(
+                    apiKey = preferences.geminiApiKey,
+                    preferredModel = preferences.geminiModel,
+                    wavBytes = wavBytes,
+                    romanizedMultilingual = romanized
+                )?.trim()
+                if (!transcribed.isNullOrEmpty()) {
+                    (currentInputConnection ?: ic).commitText(leadingSpace + transcribed, 1)
+                }
+            } finally {
+                if (!voiceDictationEngine.isDictationActive) {
+                    suggestionStripView?.setDictationStatus(null)
+                }
+                updateNextWordPredictions()
+                refreshAutoCapitalization()
+            }
+        }
+    }
+
+    /** Tick (✓) tapped: stop mic, close glow smoothly, then transcribe audio or commit spoken buffer. */
     private fun confirmDictation() {
+        if (voiceDictationEngine.isDirectAudioActive()) {
+            val wavBytes = voiceDictationEngine.stopAndCaptureAudio()
+            setDictationUi(false)
+            if (wavBytes != null) {
+                transcribeAndCommitAudio(wavBytes)
+            }
+            return
+        }
         val raw = drainDictationBuffer()
         if (voiceDictationEngine.isDictationActive) {
             voiceDictationEngine.stopListening()
